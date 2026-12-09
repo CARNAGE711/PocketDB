@@ -354,6 +354,215 @@ function registerIpc(defaultDataDir) {
       return res.filePath;
     },
 
+    /* ================================================================ */
+    /* Web Studio: offline React dev studio (projects, files, builds)   */
+    /* ================================================================ */
+
+    /* -- projects ----------------------------------------------------- */
+    'web.projects.list': ({ db }) => getEngine().listWebProjects(db),
+    'web.projects.get': ({ db, id }) => getEngine().getWebProject(db, id),
+    'web.projects.create': ({ db, name, description, template, entryPoint }) =>
+      getEngine().createWebProject(db, { name, description, template, entryPoint }),
+    'web.projects.update': ({ db, id, patch }) => getEngine().updateWebProject(db, id, patch),
+    'web.projects.delete': ({ db, id }) => getEngine().deleteWebProject(db, id),
+    'web.projects.duplicate': ({ db, id, name }) =>
+      getEngine().duplicateWebProject(db, id, name),
+
+    /* -- project files ----------------------------------------------- */
+    'web.file.read': ({ db, projectId, path }) =>
+      getEngine().readWebProjectFile(db, projectId, path),
+    'web.file.write': ({ db, projectId, path, content, type }) =>
+      getEngine().writeWebProjectFile(db, projectId, path, content, type),
+    'web.file.create': ({ db, projectId, path, content, type }) =>
+      getEngine().writeWebProjectFile(db, projectId, path, content, type),
+    'web.file.delete': ({ db, projectId, path }) =>
+      getEngine().deleteWebProjectFile(db, projectId, path),
+    'web.file.rename': ({ db, projectId, oldPath, newPath }) =>
+      getEngine().renameWebProjectFile(db, projectId, oldPath, newPath),
+
+    /* -- offline build (esbuild, zero network) ------------------------ */
+    'web.build.run': async ({ db, projectId }) => {
+      const engine = getEngine();
+      const project = engine.getWebProject(db, projectId);
+      if (!project) throw new Error(`Project "${projectId}" not found.`);
+
+      const start = Date.now();
+      const log = { stage: 'load', status: 'running', output: '', errors: [] };
+      engine.addWebBuildLog(db, projectId, log);
+
+      try {
+        // 1) Load all project files from the database.
+        const files = engine.storage.readDocuments(db, engine.webProjectsCollection(db)).filter(
+          (f) => f.projectId === projectId
+        );
+        const byPath = {};
+        for (const f of files) byPath[f.path] = f;
+
+        const entry = byPath[project.entryPoint];
+        if (!entry) throw new Error(`Entry point "${project.entryPoint}" not found in project.`);
+
+        log.status = 'ok';
+        log.output = `Loaded ${files.length} file(s).`;
+        log.durationMs = Date.now() - start;
+        engine.addWebBuildLog(db, projectId, log);
+
+        // 2) Bundle with esbuild (offline plugin resolves imports to DB files).
+        const { build } = require('esbuild');
+        const bundleStart = Date.now();
+        const bundleLog = {
+          stage: 'bundle', status: 'running', output: '', errors: [],
+        };
+        engine.addWebBuildLog(db, projectId, bundleLog);
+
+        const result = await build({
+          entryPoints: [entry.path],
+          bundle: true,
+          format: 'esm',
+          target: ['es2020'],
+          write: false,
+          plugins: [
+            {
+              name: 'pocketdb-db-resolver',
+              setup(build) {
+                build.onResolve({ filter: /^\.(\.\/|\.\.\/)/ }, async (args) => {
+                  // Resolve relative imports against the virtual file tree.
+                  const imported = args.path.startsWith('./') ? args.path.slice(2) : args.path.slice(3);
+                  const baseDir = args.path.slice(0, args.path.lastIndexOf('/') + 1) || '';
+                  const resolved = (baseDir + imported).replace(/\/+/g, '/');
+                  // Try exact match, then with .jsx/.tsx extension.
+                  for (const candidate of [resolved, resolved + '.jsx', resolved + '.tsx', resolved + '.js', resolved + '.ts']) {
+                    if (byPath[candidate]) {
+                      return {
+                        path: candidate,
+                        namespace: 'pocketdb-file',
+                        pluginData: { content: byPath[candidate].content },
+                      };
+                    }
+                  }
+                  // Fallback: treat as bare package (react, react-dom).
+                  return { path: args.path, namespace: 'pocketdb-file', pluginData: { content: null } };
+                });
+                build.onLoad({ filter: /.*/, namespace: 'pocketdb-file' }, async (args) => {
+                  const content = args.pluginData?.content;
+                  if (content === null) {
+                    // Bare module (react/react-dom) — provide empty shim to avoid esbuild errors.
+                    return { contents: 'export {};', loader: 'js', resolveDir: '/' };
+                  }
+                  const ext = args.path.slice(args.path.lastIndexOf('.')).toLowerCase();
+                  const loader = ext === '.jsx' || ext === '.tsx' ? 'jsx' : ext === '.ts' ? 'ts' : ext === '.css' ? 'css' : 'js';
+                  return { contents: content, loader, resolveDir: '/' };
+                });
+              },
+            },
+          ],
+        });
+
+        const bundleOutput = result.outputFiles.map((o) => ({ path: o.path, contents: o.contents.toString() }));
+        bundleLog.status = 'ok';
+        bundleLog.output = `Bundled ${bundleOutput.length} output file(s).`;
+        bundleLog.durationMs = Date.now() - bundleStart;
+        engine.addWebBuildLog(db, projectId, bundleLog);
+
+        // 3) Process CSS with postcss (offline).
+        const cssStart = Date.now();
+        const cssLog = { stage: 'css', status: 'running', output: '', errors: [] };
+        engine.addWebBuildLog(db, projectId, cssLog);
+
+        let cssBundle = '';
+        for (const f of files) {
+          if (f.type === 'css' || f.path.endsWith('.css')) {
+            try {
+              const postcss = require('postcss');
+              const processed = await postcss([]).process(f.content, { from: f.path });
+              cssBundle += `/* ${f.path} */\n${processed.css}\n\n`;
+            } catch (err) {
+              cssLog.errors.push({ file: f.path, message: err.message });
+            }
+          }
+        }
+        cssLog.status = 'ok';
+        cssLog.output = `Processed CSS for ${files.filter((f) => f.type === 'css').length} file(s).`;
+        cssLog.durationMs = Date.now() - cssStart;
+        engine.addWebBuildLog(db, projectId, cssLog);
+
+        // 4) Produce a self-contained HTML preview that imports the bundle.
+        const jsBundle = bundleOutput.find((o) => o.path.endsWith('.js')) || bundleOutput[0];
+        const previewHtml = `
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>${project.name}</title>
+<style>${cssBundle}</style>
+</head>
+<body><div id="root"></div>
+<script type="module">${jsBundle.contents}</script>
+</body>
+</html>`;
+
+        const finishLog = {
+          stage: 'finish', status: 'ok',
+          output: `Build complete in ${Date.now() - start} ms.`,
+          durationMs: Date.now() - start,
+          errors: [],
+        };
+        engine.addWebBuildLog(db, projectId, finishLog);
+
+        return {
+          ok: true,
+          projectId,
+          entryPoint: project.entryPoint,
+          html: previewHtml,
+          bundle: bundleOutput,
+          css: cssBundle,
+          durationMs: Date.now() - start,
+        };
+      } catch (err) {
+        const errorLog = {
+          stage: 'error', status: 'error',
+          output: err.message,
+          durationMs: Date.now() - start,
+          errors: [{ message: err.message, stage: log.stage }],
+        };
+        engine.addWebBuildLog(db, projectId, errorLog);
+        throw err;
+      }
+    },
+
+    /* -- build logs -------------------------------------------------- */
+    'web.build.logs': ({ db, projectId, limit }) =>
+      getEngine().listWebBuildLogs(db, projectId, limit),
+
+    /* -- export / import (project as JSON zip-like) ------------------ */
+    'web.project.export': ({ db, id }) => {
+      const project = getEngine().getWebProject(db, id);
+      if (!project) throw new Error(`Project "${id}" not found.`);
+      return {
+        project: { id: project.id, name: project.name, description: project.description, entryPoint: project.entryPoint, template: project.template },
+        files: project.files.map((f) => ({ path: f.path, content: f.content, type: f.type })),
+        exportedAt: new Date().toISOString(),
+      };
+    },
+    'web.project.import': async ({ db, project }) => {
+      const created = getEngine().createWebProject(db, {
+        name: project.name,
+        description: project.description || '',
+        template: project.template || 'blank',
+        entryPoint: project.entryPoint || 'src/App.jsx',
+      });
+      const now = new Date().toISOString();
+      const docs = (project.files || []).map((f) => ({
+        _id: objectId(),
+        projectId: created.id,
+        path: f.path,
+        content: f.content || '',
+        type: f.type || 'text',
+        size: Buffer.byteLength(f.content || '', 'utf8'),
+        createdAt: now,
+        updatedAt: now,
+      }));
+      getEngine().storage.writeDocuments(db, getEngine().webProjectsCollection(db), docs);
+      return created;
+    },
+
     /* -- saved queries (per-collection filters) ---------------------- */
     'queries.list': ({ db, coll } = {}) =>
       savedQueries

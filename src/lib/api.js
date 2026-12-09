@@ -116,6 +116,35 @@ export const api = {
   /* collection export */
   exportCollection: (db, coll, format) => call('exports.collection', { db, coll, format }),
 
+  /* ================================================================ */
+  /* Web Studio: offline React dev studio                            */
+  /* ================================================================ */
+
+  /* projects */
+  webProjectsList: (db) => call('web.projects.list', { db }),
+  webProjectsGet: (db, id) => call('web.projects.get', { db, id }),
+  webProjectsCreate: (db, { name, description, template, entryPoint }) =>
+    call('web.projects.create', { db, name, description, template, entryPoint }),
+  webProjectsUpdate: (db, id, patch) => call('web.projects.update', { db, id, patch }),
+  webProjectsDelete: (db, id) => call('web.projects.delete', { db, id }),
+  webProjectsDuplicate: (db, id, name) => call('web.projects.duplicate', { db, id, name }),
+
+  /* project files */
+  webFileRead: (db, projectId, path) => call('web.file.read', { db, projectId, path }),
+  webFileWrite: (db, projectId, path, content, type) =>
+    call('web.file.write', { db, projectId, path, content, type }),
+  webFileDelete: (db, projectId, path) => call('web.file.delete', { db, projectId, path }),
+  webFileRename: (db, projectId, oldPath, newPath) =>
+    call('web.file.rename', { db, projectId, oldPath, newPath }),
+
+  /* build */
+  webBuildRun: (db, projectId) => call('web.build.run', { db, projectId }),
+  webBuildLogs: (db, projectId, limit) => call('web.build.logs', { db, projectId, limit }),
+
+  /* export / import */
+  webProjectExport: (db, id) => call('web.project.export', { db, id }),
+  webProjectImport: (db, project) => call('web.project.import', { db, project }),
+
   /* server mode (localhost HTTP bridge) */
   serverStart: ({ port, token, lan } = {}) => call('server.start', { port, token, lan }),
   serverStop: () => call('server.stop'),

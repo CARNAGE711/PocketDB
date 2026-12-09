@@ -73,8 +73,13 @@ export default function DocsPanel({ onClose }) {
         <p>PocketDB ships a standalone <b>MCP server</b> (<Cmd>electron/mcp-server.cjs</Cmd>) that exposes the engine to Claude Desktop, Cursor or any MCP client over stdio. Open <b>MCP server</b> from the palette to copy the command and a ready-to-paste <Cmd>mcpServers</Cmd> config for the connected data directory.</p>
       </Section>
 
+      <Section title="Web Studio (offline React dev)">
+        <p>The <b>Web studio</b> (Alt+8, or from the Ctrl+K palette) is a 100% offline React development environment built into PocketDB. It lets you create web projects, edit JSX/TSX/CSS/HTML files in a Monaco-powered code editor, bundle them with esbuild (no network), and preview the output in a sandboxed iframe — all with project files persisted directly in your PocketDB database.</p>
+        <p>Projects support three starter templates: <b>Blank React App</b>, <b>Dashboard + DB Data</b> (fetches from a PocketDB collection), and <b>Component Playground</b> (live JS execution). Build output, console logs, and pipeline status (Load → Bundle → CSS → Finish) are tracked per project and survive across app restarts.</p>
+      </Section>
+
       <Section title="Keyboard, tabs & navbar">
-        <p><Cmd>Ctrl+K</Cmd> command palette · <Cmd>Ctrl+/</Cmd> shortcuts · <Cmd>Alt+1…7</Cmd> dashboard / collection / pipeline / files / activity / trash / schema analyzer · <Cmd>Esc</Cmd> close overlays.</p>
+        <p><Cmd>Ctrl+K</Cmd> command palette · <Cmd>Ctrl+/</Cmd> shortcuts · <Cmd>Alt+1…8</Cmd> dashboard / collection / pipeline / files / activity / trash / schema analyzer / web studio · <Cmd>Esc</Cmd> close overlays.</p>
         <p>Opening collections keeps them as <b>tabs</b> under the navbar (persisted across launches); close one with its × and the neighbour takes over. The navbar's labeled data-tools cluster (right of the breadcrumb) opens the <b>files vault</b>, <b>imports</b> (file & MongoDB), <b>snapshots</b>, <b>activity</b> and <b>trash</b> from anywhere — they live only there. <Cmd>←</Cmd> walks back through your recent locations (it never leaves the studio); the start page is the right-edge button or the status-strip connection chip. The collection switcher supports a filter box, <b>★ pinned</b> collections (kept at the top) and your recent collections.</p>
       </Section>
     </Modal>

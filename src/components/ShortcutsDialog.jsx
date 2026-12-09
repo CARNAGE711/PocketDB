@@ -13,6 +13,7 @@ const ROWS = [
   ['Alt+5', 'Activity feed'],
   ['Alt+6', 'Trash — restore deleted documents'],
   ['Alt+7', 'Schema analyzer for the open collection'],
+  ['Alt+8', 'Web studio — offline React dev'],
   ['Esc', 'Close dialogs and the palette'],
   ['↑ ↓ ↵', 'Navigate and run inside the palette'],
 ];

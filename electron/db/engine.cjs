@@ -19,7 +19,7 @@
 
 const fs = require('fs');
 const crypto = require('crypto');
-const { FileStorage } = require('./storage.cjs');
+const { FileStorage, assertValidName } = require('./storage.cjs');
 const { objectId, isValidObjectId } = require('./objectId.cjs');
 const {
   matches, makeComparator, projectDoc, aggregate, setPath, unsetPath,
@@ -1150,6 +1150,312 @@ class PocketEngine {
       format: 'NDJSON (one JSON document per line)',
       encrypted: this.storage.codec.enabled,
     };
+  }
+
+  /* ================================================================ */
+  /* Web Studio: project persistence (offline-first React dev studio) */
+  /* ================================================================ */
+
+  webProjectsFile(db) {
+    return '_web_projects.json';
+  }
+
+  webProjectsCollection(db) {
+    return '_web_project_files';
+  }
+
+  webBuildLogsCollection(db) {
+    return '_web_build_logs';
+  }
+
+  /** Read all web projects for a database (from sidecar). */
+  listWebProjects(db) {
+    const store = this.storage.readSidecar(db, this.webProjectsFile(db));
+    return (store && Array.isArray(store.projects) ? store.projects : []).sort(
+      (a, b) => new Date(b.updatedAt) - new Date(a.updatedAt)
+    );
+  }
+
+  /** Get one project by id, including its file tree. */
+  getWebProject(db, projectId) {
+    const projects = this.listWebProjects(db);
+    const project = projects.find((p) => p.id === projectId);
+    if (!project) return null;
+    const files = this.storage.readDocuments(db, this.webProjectsCollection(db)).filter(
+      (f) => f.projectId === projectId
+    );
+    return { ...project, files: files.sort((a, b) => a.path.localeCompare(b.path)) };
+  }
+
+  /** Create a new web project with starter files. */
+  createWebProject(db, { name, description = '', template = 'blank', entryPoint = 'src/App.jsx' }) {
+    assertValidName(db, 'database');
+    if (typeof name !== 'string' || !name.trim() || name.length > 100) {
+      throw new Error('Project name is required (max 100 chars).');
+    }
+    const id = objectId();
+    const now = new Date().toISOString();
+    const project = {
+      id,
+      name: name.trim(),
+      description,
+      template,
+      entryPoint,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const store = this.storage.readSidecar(db, this.webProjectsFile(db)) || { projects: [] };
+    store.projects = store.projects || [];
+    store.projects.push(project);
+    this.storage.writeSidecar(db, this.webProjectsFile(db), store);
+
+    // Write starter files.
+    const starter = this._starterFiles(template, id, entryPoint);
+    const docs = starter.map((f) => ({
+      _id: objectId(),
+      projectId: id,
+      path: f.path,
+      content: f.content,
+      type: f.type,
+      size: Buffer.byteLength(f.content, 'utf8'),
+      createdAt: now,
+      updatedAt: now,
+    }));
+    this.storage.writeDocuments(db, this.webProjectsCollection(db), docs);
+    return { ...project, files: starter.map((f) => ({ path: f.path, content: f.content, type: f.type })) };
+  }
+
+  /** Update project metadata. */
+  updateWebProject(db, projectId, patch) {
+    const projects = this.listWebProjects(db);
+    const idx = projects.findIndex((p) => p.id === projectId);
+    if (idx < 0) throw new Error(`Project "${projectId}" not found.`);
+    const project = { ...projects[idx], ...patch, updatedAt: new Date().toISOString() };
+    projects[idx] = project;
+    this.storage.writeSidecar(db, this.webProjectsFile(db), { projects });
+    return project;
+  }
+
+  /** Delete a project and all its files + build logs. */
+  deleteWebProject(db, projectId) {
+    const projects = this.listWebProjects(db);
+    const idx = projects.findIndex((p) => p.id === projectId);
+    if (idx < 0) throw new Error(`Project "${projectId}" not found.`);
+    projects.splice(idx, 1);
+    this.storage.writeSidecar(db, this.webProjectsFile(db), { projects });
+
+    const files = this.storage.readDocuments(db, this.webProjectsCollection(db));
+    const kept = files.filter((f) => f.projectId !== projectId);
+    this.storage.writeDocuments(db, this.webProjectsCollection(db), kept);
+
+    const logs = this.storage.readDocuments(db, this.webBuildLogsCollection(db));
+    const keptLogs = logs.filter((l) => l.projectId !== projectId);
+    this.storage.writeDocuments(db, this.webBuildLogsCollection(db), keptLogs);
+    return { ok: true };
+  }
+
+  /** Duplicate a project (files + metadata, new id). */
+  duplicateWebProject(db, projectId, newName) {
+    const src = this.getWebProject(db, projectId);
+    if (!src) throw new Error(`Project "${projectId}" not found.`);
+    // Read source files BEFORE createWebProject (it rewrites the collection file).
+    const srcFiles = src.files;
+    const now = new Date().toISOString();
+    const dup = this.createWebProject(db, {
+      name: newName || `${src.name} (copy)`,
+      description: src.description,
+      template: src.template,
+      entryPoint: src.entryPoint,
+    });
+    // Overwrite the auto-generated starter files with the source project's files.
+    const docs = srcFiles.map((f) => ({
+      _id: objectId(),
+      projectId: dup.id,
+      path: f.path,
+      content: f.content,
+      type: f.type,
+      size: Buffer.byteLength(f.content || '', 'utf8'),
+      createdAt: now,
+      updatedAt: now,
+    }));
+    this.storage.writeDocuments(db, this.webProjectsCollection(db), docs);
+    return dup;
+  }
+
+  /** Read one file's content. */
+  readWebProjectFile(db, projectId, filePath) {
+    const docs = this.storage.readDocuments(db, this.webProjectsCollection(db));
+    const doc = docs.find((f) => f.projectId === projectId && f.path === filePath);
+    if (!doc) return null;
+    return { path: doc.path, content: doc.content, type: doc.type, size: doc.size };
+  }
+
+  /** Write (create or overwrite) one file's content. */
+  writeWebProjectFile(db, projectId, filePath, content, type) {
+    assertValidName(db, 'database');
+    const now = new Date().toISOString();
+    const docs = this.storage.readDocuments(db, this.webProjectsCollection(db));
+    const idx = docs.findIndex((f) => f.projectId === projectId && f.path === filePath);
+    const doc = {
+      _id: idx >= 0 ? docs[idx]._id : objectId(),
+      projectId,
+      path: filePath,
+      content: content || '',
+      type: type || this._guessFileType(filePath),
+      size: Buffer.byteLength(content || '', 'utf8'),
+      createdAt: idx >= 0 ? docs[idx].createdAt : now,
+      updatedAt: now,
+    };
+    if (idx >= 0) docs[idx] = doc;
+    else docs.push(doc);
+    this.storage.writeDocuments(db, this.webProjectsCollection(db), docs);
+    // Touch project updatedAt.
+    this.updateWebProject(db, projectId, {});
+    return doc;
+  }
+
+  /** Delete one file from a project. */
+  deleteWebProjectFile(db, projectId, filePath) {
+    const docs = this.storage.readDocuments(db, this.webProjectsCollection(db));
+    const kept = docs.filter((f) => !(f.projectId === projectId && f.path === filePath));
+    if (kept.length === docs.length) throw new Error(`File "${filePath}" not found.`);
+    this.storage.writeDocuments(db, this.webProjectsCollection(db), kept);
+    return { ok: true };
+  }
+
+  /** Rename/move a file within a project. */
+  renameWebProjectFile(db, projectId, oldPath, newPath) {
+    const docs = this.storage.readDocuments(db, this.webProjectsCollection(db));
+    const idx = docs.findIndex((f) => f.projectId === projectId && f.path === oldPath);
+    if (idx < 0) throw new Error(`File "${oldPath}" not found.`);
+    if (docs.some((f) => f.projectId === projectId && f.path === newPath)) {
+      throw new Error(`File "${newPath}" already exists.`);
+    }
+    docs[idx].path = newPath;
+    docs[idx].type = this._guessFileType(newPath);
+    docs[idx].updatedAt = new Date().toISOString();
+    this.storage.writeDocuments(db, this.webProjectsCollection(db), docs);
+    this.updateWebProject(db, projectId, {});
+    return docs[idx];
+  }
+
+  /** Record a build log entry. */
+  addWebBuildLog(db, projectId, entry) {
+    const docs = this.storage.readDocuments(db, this.webBuildLogsCollection(db));
+    const log = {
+      _id: objectId(),
+      projectId,
+      stage: entry.stage || 'build',
+      status: entry.status || 'running',
+      durationMs: entry.durationMs || 0,
+      output: entry.output || '',
+      errors: entry.errors || [],
+      createdAt: new Date().toISOString(),
+    };
+    docs.push(log);
+    this.storage.writeDocuments(db, this.webBuildLogsCollection(db), docs);
+    return log;
+  }
+
+  /** List build logs for a project (newest first). */
+  listWebBuildLogs(db, projectId, limit = 50) {
+    const docs = this.storage.readDocuments(db, this.webBuildLogsCollection(db));
+    return docs
+      .filter((l) => l.projectId === projectId)
+      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+      .slice(0, limit);
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Starter templates                                                */
+  /* ---------------------------------------------------------------- */
+
+  _starterFiles(template, projectId, entryPoint) {
+    const base = (path, content, type) => ({ path, content, type });
+    const common = {
+      'package.json': JSON.stringify(
+        {
+          name: 'pocketdb-web-app',
+          version: '1.0.0',
+          private: true,
+          dependencies: { react: '^18.3.1', 'react-dom': '^18.3.1' },
+        },
+        null,
+        2
+      ),
+      'index.html': `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PocketDB Web App</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./${entryPoint}"></script>
+  </body>
+</html>`,
+    };
+
+    if (template === 'blank') {
+      return [
+        base('index.html', common['index.html'], 'html'),
+        base('package.json', common['package.json'], 'json'),
+        base(
+          'src/App.jsx',
+          `import React from 'react';\n\nexport default function App() {\n  return (\n    <div style={{ padding: '2rem', fontFamily: 'system-ui, sans-serif' }}>\n      <h1>Hello from PocketDB</h1>\n      <p>Your React app runs 100% offline.</p>\n    </div>\n  );\n}\n`,
+          'jsx'
+        ),
+        base(
+          'src/main.jsx',
+          `import React from 'react';\nimport ReactDOM from 'react-dom/client';\nimport App from './App.jsx';\n\nReactDOM.createRoot(document.getElementById('root')).render(\n  <React.StrictMode>\n    <App />\n  </React.StrictMode>\n);\n`,
+          'jsx'
+        ),
+      ];
+    }
+
+    if (template === 'dashboard') {
+      return [
+        base('index.html', common['index.html'], 'html'),
+        base('package.json', common['package.json'], 'json'),
+        base(
+          'src/App.jsx',
+          `import React, { useState, useEffect } from 'react';\n\nexport default function App() {\n  const [data, setData] = useState([]);\n  const [loading, setLoading] = useState(true);\n\n  useEffect(() => {\n    // Load sample data from PocketDB\n    const load = async () => {\n      try {\n        const res = await fetch('/api/collections/sample-data/documents');\n        const result = await res.json();\n        setData(result.documents || []);\n      } catch (e) {\n        setData([{ name: 'No data connected', type: 'offline' }]);\n      } finally {\n        setLoading(false);\n      }\n    };\n    load();\n  }, []);\n\n  if (loading) return <div>Loading…</div>;\n\n  return (\n    <div style={{ padding: '2rem', fontFamily: 'system-ui, sans-serif', maxWidth: '800px', margin: '0 auto' }}>\n      <h1>Dashboard</h1>\n      <table style={{ width: '100%', borderCollapse: 'collapse' }}>\n        <thead>\n          <tr style={{ borderBottom: '2px solid #e5e7eb' }}>\n            <th style={{ textAlign: 'left', padding: '0.75rem' }}>#</th>\n            <th style={{ textAlign: 'left', padding: '0.75rem' }}>Name</th>\n            <th style={{ textAlign: 'left', padding: '0.75rem' }}>Type</th>\n          </tr>\n        </thead>\n        <tbody>\n          {data.map((row, i) => (\n            <tr key={i} style={{ borderBottom: '1px solid #f3f4f6' }}>\n              <td style={{ padding: '0.75rem' }}>{i + 1}</td>\n              <td style={{ padding: '0.75rem' }}>{String(row.name || '—')}</td>\n              <td style={{ padding: '0.75rem' }}>{String(row.type || '—')}</td>\n            </tr>\n          ))}\n        </tbody>\n      </table>\n    </div>\n  );\n}\n`,
+          'jsx'
+        ),
+        base(
+          'src/main.jsx',
+          `import React from 'react';\nimport ReactDOM from 'react-dom/client';\nimport App from './App.jsx';\n\nReactDOM.createRoot(document.getElementById('root')).render(\n  <React.StrictMode>\n    <App />\n  </React.StrictMode>\n);\n`,
+          'jsx'
+        ),
+      ];
+    }
+
+    if (template === 'playground') {
+      return [
+        base('index.html', common['index.html'], 'html'),
+        base('package.json', common['package.json'], 'json'),
+        base(
+          'src/App.jsx',
+          `import React, { useState } from 'react';\n\nexport default function App() {\n  const [code, setCode] = useState('console.log("Hello, PocketDB!")');\n  const [output, setOutput] = useState('');\n\n  const run = () => {\n    try {\n      const log = [];\n      const origLog = console.log;\n      console.log = (...args) => log.push(args.join(' '));\n      new Function(code)();\n      console.log = origLog;\n      setOutput(log.join('\\n') || '(no output)');\n    } catch (e) {\n      setOutput('Error: ' + e.message);\n    }\n  };\n\n  return (\n    <div style={{ padding: '2rem', fontFamily: 'system-ui, monospace', display: 'flex', gap: '1rem', flexDirection: 'column', height: '100vh', boxSizing: 'border-box' }}>\n      <h1>Component Playground</h1>\n      <textarea value={code} onChange={e => setCode(e.target.value)} style={{ flex: 1, fontFamily: 'monospace', fontSize: '0.9rem' }} />\n      <button onClick={run} style={{ padding: '0.5rem 1rem', cursor: 'pointer' }}>Run</button>\n      <pre style={{ flex: 1, background: '#f3f4f6', padding: '1rem', borderRadius: '4px', whiteSpace: 'pre-wrap' }}>{output}</pre>\n    </div>\n  );\n}\n`,
+          'jsx'
+        ),
+        base(
+          'src/main.jsx',
+          `import React from 'react';\nimport ReactDOM from 'react-dom/client';\nimport App from './App.jsx';\n\nReactDOM.createRoot(document.getElementById('root')).render(\n  <React.StrictMode>\n    <App />\n  </React.StrictMode>\n);\n`,
+          'jsx'
+        ),
+      ];
+    }
+
+    // Fallback to blank.
+    return this._starterFiles('blank', projectId, entryPoint);
+  }
+
+  _guessFileType(filePath) {
+    const ext = filePath.slice(filePath.lastIndexOf('.')).toLowerCase();
+    const map = { '.js': 'javascript', '.jsx': 'javascript', '.ts': 'typescript', '.tsx': 'typescript', '.css': 'css', '.html': 'html', '.json': 'json', '.md': 'markdown' };
+    return map[ext] || 'text';
   }
 }
 

@@ -19,7 +19,7 @@
  * through the IPC bridge (src/lib/api.js) to the local file-based engine.
  */
 import {
-  Activity, Archive, Bookmark, BookOpen, Braces, CheckSquare, ChevronDown, Command, Database, Download,
+  Activity, Archive, Bookmark, BookOpen, Braces, CheckSquare, ChevronDown, Code, Command, Database, Download,
   Eye, FileUp, FolderOpen, FolderPlus, HardDrive, Image as ImageIcon, Keyboard,
   KeyRound, LayoutDashboard, ListTree, LogOut, Pencil, Play, Plus, RefreshCw,
   ScanSearch, Server, Shield, Sparkles, Table, Terminal, Trash2, Undo2, Workflow, X,
@@ -52,6 +52,7 @@ import ShortcutsDialog from './components/ShortcutsDialog.jsx';
 import SnapshotsDialog from './components/SnapshotsDialog.jsx';
 import TourOverlay from './components/TourOverlay.jsx';
 import TrashDialog from './components/TrashDialog.jsx';
+import WebStudio from './components/WebStudio.jsx';
 import { Banner, Button, ConfirmDialog, IconButton, Modal, PromptDialog, Segmented } from './components/ui.jsx';
 
 const NAME_PATTERN = /^[\w-]{1,64}$/;
@@ -122,7 +123,7 @@ export default function App() {
   const [databases, setDatabases] = useState([]); // [{ name, collections: [{ name, count, size }], meta }]
   const [activeDb, setActiveDb] = useState(null);
   const [activeColl, setActiveColl] = useState(null);
-  const [surface, setSurface] = useState('home'); // 'home' | 'coll' | 'pipeline' | 'charts' | 'files'
+  const [surface, setSurface] = useState('home'); // 'home' | 'coll' | 'pipeline' | 'charts' | 'files' | 'web'
   const [view, setView] = useState('ledger'); // 'grid' | 'ledger' | 'tree'
 
   const [docs, setDocs] = useState([]);
@@ -740,7 +741,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [connState]);
 
-  /* Alt+1..7 — jump straight to a surface or tool (guarded by what exists) */
+  /* Alt+1..8 — jump straight to a surface or tool (guarded by what exists) */
   useEffect(() => {
     if (!connState) return undefined;
     const onKey = (e) => {
@@ -753,6 +754,7 @@ export default function App() {
         5: () => setDialog({ kind: 'activity' }),
         6: () => activeDb && setDialog({ kind: 'trash' }),
         7: () => activeColl && setDialog({ kind: 'analyze' }),
+        8: () => activeDb && setSurface('web'),
       };
       const jump = jumps[e.key];
       if (jump) {
@@ -919,6 +921,10 @@ export default function App() {
       id: 'act:keys', group: 'Actions', icon: Keyboard,
       label: 'Keyboard shortcuts', run: () => setShortcutsOpen(true),
     },
+    hasDb && {
+      id: 'act:web-studio', group: 'Actions', icon: Code,
+      label: 'Web studio — offline React dev', run: () => setSurface('web'),
+    },
     {
       id: 'act:disconnect', group: 'Actions', icon: LogOut,
       label: 'Switch connection / directory', run: handleDisconnect,
@@ -968,7 +974,7 @@ export default function App() {
       />
 
       {/* open collection tabs (per database) */}
-      {hasDb && surface !== 'files' && tabsForDb.length > 0 && (
+      {hasDb && surface !== 'files' && surface !== 'web' && tabsForDb.length > 0 && (
         <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-ink-700 bg-ink-950 px-3 py-1">
           {tabsForDb.map((tab) => {
             const stats = dbObj?.collections.find((c) => c.name === tab.coll);
@@ -1082,6 +1088,8 @@ export default function App() {
             coll={activeColl}
             stages={pipelineSpec}
           />
+        ) : surface === 'web' ? (
+          <WebStudio db={activeDb} onClose={() => setSurface('coll')} />
         ) : (
           /* collection surface */
           <>

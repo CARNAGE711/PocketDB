@@ -1,0 +1,128 @@
+/* Web Studio feature test (run with: node scripts/web-studio-test.cjs) */
+const os = require('os');
+const path = require('path');
+const fs = require('fs');
+const assert = require('assert');
+const { PocketEngine } = require('../electron/db/engine.cjs');
+
+const dir = path.join(os.tmpdir(), 'pocketdb-webstudio-' + Date.now());
+const e = new PocketEngine(dir);
+let passed = 0;
+const ok = (name, cond) => {
+  assert.ok(cond, name);
+  passed++;
+  console.log('ok  ', name);
+};
+
+e.createDatabase('webstudio');
+
+/* ---- project CRUD ---- */
+const p1 = e.createWebProject('webstudio', {
+  name: 'My App',
+  description: 'A test React app',
+  template: 'blank',
+  entryPoint: 'src/App.jsx',
+});
+ok('project created with id', typeof p1.id === 'string' && p1.id.length > 0);
+ok('project has name', p1.name === 'My App');
+ok('project has timestamps', typeof p1.createdAt === 'string' && typeof p1.updatedAt === 'string');
+
+const list = e.listWebProjects('webstudio');
+ok('project appears in list', list.length === 1 && list[0].id === p1.id);
+
+/* ---- file operations ---- */
+const f1 = e.writeWebProjectFile('webstudio', p1.id, 'src/App.jsx',
+  'import React from "react";\nexport default function App() { return <h1>Hi</h1>; }\n',
+  'jsx');
+ok('file written', f1.path === 'src/App.jsx' && f1.content.includes('<h1>Hi</h1>'));
+
+const f2 = e.writeWebProjectFile('webstudio', p1.id, 'src/main.jsx',
+  'import React from "react";\nimport ReactDOM from "react-dom/client";\nimport App from "./App.jsx";\nReactDOM.createRoot(document.getElementById("root")).render(<App />);\n',
+  'jsx');
+ok('second file written', f2.path === 'src/main.jsx');
+
+const read = e.readWebProjectFile('webstudio', p1.id, 'src/App.jsx');
+ok('file read back', read.content.includes('<h1>Hi</h1>') && read.type === 'jsx');
+
+/* ---- update project ---- */
+const updated = e.updateWebProject('webstudio', p1.id, { name: 'My App v2', description: 'updated' });
+ok('project updated', updated.name === 'My App v2' && updated.description === 'updated');
+ok('updatedAt changed', updated.updatedAt !== p1.updatedAt);
+
+/* ---- get project with files ---- */
+const proj = e.getWebProject('webstudio', p1.id);
+ok('getProject returns files', proj.files.length === 4);
+ok('getProject has metadata', proj.name === 'My App v2');
+
+/* ---- rename file ---- */
+const renamed = e.renameWebProjectFile('webstudio', p1.id, 'src/App.jsx', 'src/AppNew.jsx');
+ok('file renamed', renamed.path === 'src/AppNew.jsx');
+const readRenamed = e.readWebProjectFile('webstudio', p1.id, 'src/AppNew.jsx');
+ok('renamed file readable', readRenamed.content.includes('<h1>Hi</h1>'));
+const readOld = e.readWebProjectFile('webstudio', p1.id, 'src/App.jsx');
+ok('old path gone', readOld === null);
+
+/* ---- delete file ---- */
+e.deleteWebProjectFile('webstudio', p1.id, 'src/main.jsx');
+ok('file deleted', e.readWebProjectFile('webstudio', p1.id, 'src/main.jsx') === null);
+ok('remaining file count', e.getWebProject('webstudio', p1.id).files.length === 3);
+
+/* ---- duplicate project ---- */
+const dup = e.duplicateWebProject('webstudio', p1.id, 'My App Copy');
+ok('project duplicated', dup.id !== p1.id && dup.name === 'My App Copy');
+const dupFiles = e.getWebProject('webstudio', dup.id).files;
+ok('duplicate has files', dupFiles.length === 3 && dupFiles.some((f) => f.content.includes('<h1>Hi</h1>')));
+
+/* ---- build logs ---- */
+e.addWebBuildLog('webstudio', p1.id, { stage: 'bundle', status: 'ok', output: 'bundled 1 file', durationMs: 150 });
+e.addWebBuildLog('webstudio', p1.id, { stage: 'finish', status: 'ok', output: 'done', durationMs: 200 });
+const logs = e.listWebBuildLogs('webstudio', p1.id);
+ok('build logs recorded', logs.length === 2);
+ok('logs sorted newest first', logs[0].stage === 'finish');
+
+/* ---- delete project ---- */
+e.deleteWebProject('webstudio', p1.id);
+ok('project deleted', e.listWebProjects('webstudio').length === 1); // dup still exists
+ok('dup still exists', e.getWebProject('webstudio', dup.id) !== null);
+ok('project files deleted for p1', e.storage.readDocuments('webstudio', '_web_project_files').filter((f) => f.projectId === p1.id).length === 0);
+ok('build logs deleted for p1', e.storage.readDocuments('webstudio', '_web_build_logs').filter((l) => l.projectId === p1.id).length === 0);
+
+/* ---- delete duplicate too ---- */
+e.deleteWebProject('webstudio', dup.id);
+ok('all projects gone', e.listWebProjects('webstudio').length === 0);
+
+/* ---- error handling ---- */
+ok('get nonexistent project returns null', e.getWebProject('webstudio', 'nonexistent') === null);
+assert.throws(() => e.deleteWebProject('webstudio', 'nonexistent'), /not found/);
+ok('delete nonexistent project throws', true);
+ok('read missing file returns null', e.readWebProjectFile('webstudio', p1.id, 'src/missing.jsx') === null);
+
+/* ---- dashboard template ---- */
+const pDash = e.createWebProject('webstudio', {
+  name: 'Dashboard',
+  template: 'dashboard',
+  entryPoint: 'src/App.jsx',
+});
+ok('dashboard template created', pDash.files.length >= 3);
+const dashboardApp = pDash.files.find((f) => f.path === 'src/App.jsx');
+ok('dashboard App.jsx has data fetch', dashboardApp.content.includes('fetch') && dashboardApp.content.includes('useState'));
+
+/* ---- playground template ---- */
+const pPlay = e.createWebProject('webstudio', {
+  name: 'Playground',
+  template: 'playground',
+  entryPoint: 'src/App.jsx',
+});
+ok('playground template created', pPlay.files.length >= 3);
+const playgroundApp = pPlay.files.find((f) => f.path === 'src/App.jsx');
+ok('playground App.jsx has console.log capture', playgroundApp.content.includes('console.log'));
+
+/* ---- templates share package.json ---- */
+ok('all templates have package.json', pDash.files.some((f) => f.path === 'package.json') && pPlay.files.some((f) => f.path === 'package.json'));
+
+/* ---- empty DB state ---- */
+e.createDatabase('empty');
+ok('empty DB has no projects', e.listWebProjects('empty').length === 0);
+
+console.log(`\nALL ${passed} WEB STUDIO TESTS PASSED`);
+fs.rmSync(dir, { recursive: true, force: true });
