@@ -292,6 +292,8 @@ export default function App() {
       setConnState({ info, conn });
       setConnectError(null);
       await loadDatabases();
+      const list = await api.listDatabases();
+      if (list.length > 0) setActiveDb(list[0].name);
       setSurface('web');
     },
     [loadDatabases]

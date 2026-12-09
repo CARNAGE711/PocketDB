@@ -115,9 +115,13 @@ export default function Launchpad({ initialUri, initialError, onConnected, onWeb
   };
 
   const browse = async (apply) => {
-    const picked = await api.pickDirectory();
-    if (!picked) return;
-    apply(picked);
+    try {
+      const picked = await api.pickDirectory();
+      if (!picked) return;
+      apply(picked);
+    } catch (err) {
+      setError(err.message);
+    }
   };
 
   const openNew = () => {
