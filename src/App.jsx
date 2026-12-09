@@ -286,6 +286,17 @@ export default function App() {
     [afterConnect]
   );
 
+  /* connect to a database and immediately open the Web Studio surface */
+  const handleWebStudio = useCallback(
+    async ({ info, conn }) => {
+      setConnState({ info, conn });
+      setConnectError(null);
+      await loadDatabases();
+      setSurface('web');
+    },
+    [loadDatabases]
+  );
+
   /** Back to the launchpad to switch data directory. */
   const handleDisconnect = useCallback(() => {
     setConnectError(null);
@@ -781,6 +792,7 @@ export default function App() {
         initialUri={connectDefaults.defaultUri}
         initialError={connectError}
         onConnected={handleConnected}
+        onWebStudio={handleWebStudio}
       />
     );
   }

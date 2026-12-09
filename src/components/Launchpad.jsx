@@ -8,7 +8,7 @@
  *   - new/edit connection opens as a full-form sheet
  */
 import {
-  FolderOpen, Pencil, Play, Plus, Star, Trash2,
+  Code, FolderOpen, Pencil, Play, Plus, Star, Trash2,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../lib/api.js';
@@ -18,7 +18,7 @@ import logoUrl from '../assets/logo.png';
 
 const EXAMPLE_URI = 'pocketdb:///C:/Users/me/pocketdb-data';
 
-export default function Launchpad({ initialUri, initialError, onConnected }) {
+export default function Launchpad({ initialUri, initialError, onConnected, onWebStudio }) {
   const [saved, setSaved] = useState([]);
   const [search, setSearch] = useState('');
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -93,6 +93,26 @@ export default function Launchpad({ initialUri, initialError, onConnected }) {
       favorite: false,
       uri: initialUri || '',
     });
+
+  /* open web studio on a database — connects if needed, then launches the
+     React development surface */
+  const openWebStudio = async (uri) => {
+    setError(null);
+    if (!uri) {
+      setError('Enter a connection string first, e.g. ' + EXAMPLE_URI);
+      return;
+    }
+    setBusy(true);
+    try {
+      const info = await api.connectEngine(uri, passphrase.trim() || undefined);
+      setPassphrase('');
+      onWebStudio({ info, conn: { name: 'Web studio', uri } });
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const browse = async (apply) => {
     const picked = await api.pickDirectory();
@@ -288,6 +308,41 @@ export default function Launchpad({ initialUri, initialError, onConnected }) {
               : 'No connections match your search.'}
           </p>
         )}
+
+        {/* web development section */}
+        <div className="mt-9 rounded-lg border border-ink-700 bg-ink-900 p-4">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="font-mono text-[10px] uppercase tracking-wider text-indigo-400">
+              web development
+            </h2>
+            <span className="text-xs text-slate-500">offline React studio</span>
+          </div>
+          <p className="mt-2 text-xs text-slate-600 max-w-md">
+            Build React apps entirely offline — edit JSX/TSX/CSS in Monaco, bundle
+            with esbuild, and preview in a sandboxed iframe. All project files live
+            in your PocketDB database.
+          </p>
+          <div className="mt-3 flex gap-2">
+            <Button
+              variant="primary"
+              disabled={busy || !quickUri.trim()}
+              onClick={() => openWebStudio(quickUri.trim())}
+            >
+              {busy ? 'Launching…' : (<><Code size={13} /> Open Web Studio</>)}
+            </Button>
+            <Button
+              variant="ghost"
+              onClick={() => browse((picked) => setQuickUri(pathToPocketUri(picked)))}
+              title="Pick a data folder for web projects"
+            >
+              <FolderOpen size={14} />
+            </Button>
+          </div>
+          <p className="mt-2 text-xs text-slate-600">
+            Shortcut: <kbd className="font-mono text-brand-400">Alt+8</kbd> from
+            anywhere in the studio to open Web Studio.
+          </p>
+        </div>
 
         <div className="mt-auto pt-10 text-center font-mono text-[10px] text-slate-700">
           engine v1.3.0 · ndjson storage · fully offline
