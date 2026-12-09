@@ -1188,7 +1188,7 @@ class PocketEngine {
   }
 
   /** Create a new web project with starter files. */
-  createWebProject(db, { name, description = '', template = 'blank', entryPoint = 'src/App.jsx' }) {
+  createWebProject(db, { name, description = '', template = 'blank', entryPoint = 'src/main.jsx', dataCollection = 'sample-data', allowWrites = false }) {
     assertValidName(db, 'database');
     if (typeof name !== 'string' || !name.trim() || name.length > 100) {
       throw new Error('Project name is required (max 100 chars).');
@@ -1201,6 +1201,8 @@ class PocketEngine {
       description,
       template,
       entryPoint,
+      dataCollection,
+      allowWrites: Boolean(allowWrites),
       createdAt: now,
       updatedAt: now,
     };
@@ -1209,7 +1211,8 @@ class PocketEngine {
     store.projects.push(project);
     this.storage.writeSidecar(db, this.webProjectsFile(db), store);
 
-    // Write starter files.
+    // Write starter files — append to the collection instead of replacing it,
+    // so creating a project never destroys the files of other projects.
     const starter = this._starterFiles(template, id, entryPoint);
     const docs = starter.map((f) => ({
       _id: objectId(),
@@ -1221,7 +1224,8 @@ class PocketEngine {
       createdAt: now,
       updatedAt: now,
     }));
-    this.storage.writeDocuments(db, this.webProjectsCollection(db), docs);
+    const existing = this.storage.readDocuments(db, this.webProjectsCollection(db));
+    this.storage.writeDocuments(db, this.webProjectsCollection(db), [...existing, ...docs]);
     return { ...project, files: starter.map((f) => ({ path: f.path, content: f.content, type: f.type })) };
   }
 
@@ -1267,7 +1271,8 @@ class PocketEngine {
       template: src.template,
       entryPoint: src.entryPoint,
     });
-    // Overwrite the auto-generated starter files with the source project's files.
+    // Replace the auto-generated starter files with the source project's files,
+    // keeping every other project's files intact.
     const docs = srcFiles.map((f) => ({
       _id: objectId(),
       projectId: dup.id,
@@ -1278,8 +1283,11 @@ class PocketEngine {
       createdAt: now,
       updatedAt: now,
     }));
-    this.storage.writeDocuments(db, this.webProjectsCollection(db), docs);
-    return dup;
+    const all = this.storage
+      .readDocuments(db, this.webProjectsCollection(db))
+      .filter((f) => f.projectId !== dup.id);
+    this.storage.writeDocuments(db, this.webProjectsCollection(db), [...all, ...docs]);
+    return this.getWebProject(db, dup.id);
   }
 
   /** Read one file's content. */
@@ -1372,6 +1380,288 @@ class PocketEngine {
 
   _starterFiles(template, projectId, entryPoint) {
     const base = (path, content, type) => ({ path, content, type });
+
+    const baseCss = `:root {
+  color-scheme: dark;
+  --bg: #0f1117;
+  --panel: #171a23;
+  --panel-2: #1e222d;
+  --line: #2a3040;
+  --text: #e6e9ef;
+  --muted: #8b93a7;
+  --accent: #3b82f6;
+  --accent-2: #22d3ee;
+}
+* { box-sizing: border-box; }
+html, body, #root { min-height: 100%; }
+body {
+  margin: 0;
+  background: radial-gradient(1200px 600px at 20% -10%, rgba(59, 130, 246, 0.18), transparent 60%), var(--bg);
+  color: var(--text);
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+.app { max-width: 920px; margin: 0 auto; padding: 64px 28px 40px; }
+.badge {
+  display: inline-flex; align-items: center; gap: 6px;
+  border: 1px solid rgba(59, 130, 246, 0.4); background: rgba(59, 130, 246, 0.12);
+  color: #93c5fd; padding: 5px 10px; border-radius: 999px;
+  font-size: 12px; font-weight: 600; letter-spacing: 0.02em;
+}
+h1 { font-size: clamp(32px, 6vw, 52px); line-height: 1.05; margin: 20px 0 12px; letter-spacing: -0.03em; }
+h1 em { font-style: normal; background: linear-gradient(90deg, var(--accent), var(--accent-2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.lede { color: var(--muted); font-size: 16px; line-height: 1.7; max-width: 640px; margin: 0; }
+code, kbd { font-family: "Cascadia Code", Consolas, monospace; }
+code { color: #bfdbfe; background: rgba(59, 130, 246, 0.1); padding: 2px 5px; border-radius: 4px; }
+kbd { border: 1px solid var(--line); border-bottom-width: 2px; background: var(--panel-2); border-radius: 5px; padding: 1px 6px; font-size: 12px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-top: 36px; }
+.card { background: linear-gradient(180deg, var(--panel), var(--panel-2)); border: 1px solid var(--line); border-radius: 14px; padding: 18px; }
+.card h2 { margin: 0 0 8px; font-size: 15px; }
+.card p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+footer { margin-top: 44px; color: #566078; font-size: 12px; }`;
+
+    const mainFile = (imports) => `import React from 'react';
+import ReactDOM from 'react-dom/client';
+${imports}
+ReactDOM.createRoot(document.getElementById('root')).render(
+  <React.StrictMode>
+    <App />
+  </React.StrictMode>
+);
+`;
+
+    const blankApp = `import React from 'react';
+
+const cards = [
+  { title: '100% offline', body: 'Bundled with esbuild on your machine — no CDN, no npm install, no telemetry.' },
+  { title: 'Database-backed', body: 'Every project file is stored inside your PocketDB database and travels with it.' },
+  { title: 'Live preview', body: 'Press Ctrl+Enter (or click Run) to rebuild the sandboxed preview instantly.' },
+];
+
+export default function App() {
+  return (
+    <main className="app">
+      <span className="badge">PocketDB Web Studio</span>
+      <h1>Hello from <em>PocketDB</em></h1>
+      <p className="lede">
+        Edit <code>src/App.jsx</code>, then press <kbd>Ctrl</kbd> + <kbd>Enter</kbd> to rebuild.
+        Everything — files, compiler, preview — runs locally.
+      </p>
+      <section className="cards">
+        {cards.map((card) => (
+          <article key={card.title} className="card">
+            <h2>{card.title}</h2>
+            <p>{card.body}</p>
+          </article>
+        ))}
+      </section>
+      <footer>PocketDB · offline React studio</footer>
+    </main>
+  );
+}
+`;
+
+    const dashboardApp = `import React, { useEffect, useState } from 'react';
+import './styles.css';
+
+const FALLBACK = [
+  { name: 'Alpha', type: 'document', status: 'active' },
+  { name: 'Bravo', type: 'document', status: 'active' },
+  { name: 'Charlie', type: 'document', status: 'paused' },
+];
+
+function cell(value) {
+  if (value === null || value === undefined) return '—';
+  if (typeof value === 'object') return JSON.stringify(value);
+  return String(value);
+}
+
+export default function App() {
+  const [rows, setRows] = useState([]);
+  const [status, setStatus] = useState('loading');
+
+  useEffect(() => {
+    let alive = true;
+    async function load() {
+      try {
+        if (!window.PocketDB) throw new Error('Preview bridge unavailable');
+        const result = await window.PocketDB.find();
+        if (!alive) return;
+        setRows(result.documents && result.documents.length ? result.documents : FALLBACK);
+        setStatus('ready');
+      } catch (err) {
+        if (!alive) return;
+        setRows(FALLBACK);
+        setStatus('offline');
+      }
+    }
+    load();
+    return () => { alive = false; };
+  }, []);
+
+  const columns = Object.keys(rows[0] || {}).filter((k) => k !== '_id').slice(0, 5);
+  const meta = window.PocketDB ? window.PocketDB.info() : { db: '—', project: '—' };
+
+  return (
+    <main className="app">
+      <span className="badge">Database dashboard</span>
+      <h1>Live <em>data</em>, zero servers</h1>
+      <p className="lede">
+        This template reads project-scoped data through <code>window.PocketDB.find()</code>.
+        Pick the target collection in the studio's Database view.
+      </p>
+      <section className="stats">
+        <div className="stat"><span>Rows</span><strong>{rows.length}</strong></div>
+        <div className="stat"><span>Database</span><strong>{meta.db || '—'}</strong></div>
+        <div className="stat"><span>Status</span><strong>{status === 'ready' ? 'Connected' : status === 'loading' ? 'Loading' : 'Sample data'}</strong></div>
+      </section>
+      <section className="table-wrap">
+        <table>
+          <thead>
+            <tr>{columns.map((col) => <th key={col}>{col}</th>)}</tr>
+          </thead>
+          <tbody>
+            {rows.map((row, index) => (
+              <tr key={index}>
+                {columns.map((col) => <td key={col}>{cell(row[col])}</td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {rows.length === 0 && <p className="empty">No documents yet.</p>}
+      </section>
+      <footer>PocketDB · {status === 'ready' ? 'live data' : 'offline sample'}</footer>
+    </main>
+  );
+}
+`;
+
+    const playgroundApp = `import React, { useState } from 'react';
+
+const COLORS = ['#3b82f6', '#22d3ee', '#a78bfa', '#f472b6', '#34d399'];
+
+export default function App() {
+  const [count, setCount] = useState(0);
+  const [text, setText] = useState('PocketDB');
+  const [color, setColor] = useState(COLORS[0]);
+  const [items, setItems] = useState(['Edit components', 'Press Ctrl+Enter', 'Ship it']);
+  const [draft, setDraft] = useState('');
+
+  const add = () => {
+    const next = draft.trim();
+    if (!next) return;
+    setItems([...items, next]);
+    setDraft('');
+  };
+
+  return (
+    <main className="app">
+      <span className="badge">Component playground</span>
+      <h1>Build <em>anything</em></h1>
+      <p className="lede">A tiny React sandbox. Every change is compiled locally by esbuild.</p>
+
+      <section className="cards">
+        <article className="card">
+          <h2>Counter</h2>
+          <p>State survives re-renders inside the sandbox.</p>
+          <div className="row">
+            <button onClick={() => setCount(count - 1)}>−</button>
+            <strong className="count">{count}</strong>
+            <button onClick={() => setCount(count + 1)}>+</button>
+          </div>
+        </article>
+
+        <article className="card">
+          <h2>Live input</h2>
+          <p>Controlled components work exactly as expected.</p>
+          <input value={text} onChange={(e) => setText(e.target.value)} />
+          <p className="echo">Hello, {text || 'world'}!</p>
+        </article>
+
+        <article className="card">
+          <h2>Theme</h2>
+          <p>Inline styles and CSS files are compiled offline.</p>
+          <div className="row">
+            {COLORS.map((c) => (
+              <button
+                key={c}
+                className="swatch"
+                style={{ background: c, outline: c === color ? '2px solid white' : 'none' }}
+                onClick={() => setColor(c)}
+                aria-label={c}
+              />
+            ))}
+          </div>
+          <div className="preview-box" style={{ borderColor: color, color }}>color: {color}</div>
+        </article>
+
+        <article className="card">
+          <h2>Todo list</h2>
+          <div className="row">
+            <input
+              value={draft}
+              placeholder="New item…"
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && add()}
+            />
+            <button onClick={add}>Add</button>
+          </div>
+          <ul className="list">
+            {items.map((item, index) => (
+              <li key={index}>
+                <span>{item}</span>
+                <button onClick={() => setItems(items.filter((_, i) => i !== index))}>×</button>
+              </li>
+            ))}
+          </ul>
+        </article>
+      </section>
+      <footer>PocketDB · component playground</footer>
+    </main>
+  );
+}
+`;
+
+    const playgroundCss = `${baseCss}
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-top: 30px; }
+.stat { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; }
+.stat span { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; }
+.stat strong { font-size: 22px; }
+.table-wrap { margin-top: 18px; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; background: var(--panel); }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th { text-align: left; padding: 12px 16px; background: var(--panel-2); color: #9fb0cc; font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; }
+td { padding: 12px 16px; border-top: 1px solid var(--line); color: #d7dce7; }
+tr:hover td { background: rgba(59, 130, 246, 0.06); }
+.empty { padding: 28px; text-align: center; color: var(--muted); }
+.row { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.row button, .card input {
+  background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
+  border-radius: 8px; padding: 8px 12px; font: inherit; font-size: 13px;
+}
+.row button { cursor: pointer; }
+.row button:hover { border-color: var(--accent); }
+.card input { flex: 1; min-width: 0; }
+.count { font-size: 24px; min-width: 42px; text-align: center; }
+.echo { margin-top: 12px; color: var(--accent-2); font-weight: 600; }
+.swatch { width: 28px; height: 28px; border-radius: 999px; border: none; cursor: pointer; padding: 0; }
+.preview-box { margin-top: 12px; border: 1px solid; border-radius: 8px; padding: 10px 12px; font-family: monospace; font-size: 12px; background: rgba(0,0,0,0.25); }
+.list { list-style: none; padding: 0; margin: 12px 0 0; display: flex; flex-direction: column; gap: 6px; }
+.list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; font-size: 13px; }
+.list li button { background: transparent; border: none; color: #f87171; cursor: pointer; font-size: 16px; line-height: 1; }
+`;
+
+    const htmlTemplate = `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PocketDB Web App</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./${entryPoint}"></script>
+  </body>
+</html>`;
+
     const common = {
       'package.json': JSON.stringify(
         {
@@ -1383,51 +1673,16 @@ class PocketEngine {
         null,
         2
       ),
-      'index.html': `<!DOCTYPE html>
-<html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>PocketDB Web App</title>
-  </head>
-  <body>
-    <div id="root"></div>
-    <script type="module" src="./${entryPoint}"></script>
-  </body>
-</html>`,
+      'index.html': htmlTemplate,
     };
-
-    if (template === 'blank') {
-      return [
-        base('index.html', common['index.html'], 'html'),
-        base('package.json', common['package.json'], 'json'),
-        base(
-          'src/App.jsx',
-          `import React from 'react';\n\nexport default function App() {\n  return (\n    <div style={{ padding: '2rem', fontFamily: 'system-ui, sans-serif' }}>\n      <h1>Hello from PocketDB</h1>\n      <p>Your React app runs 100% offline.</p>\n    </div>\n  );\n}\n`,
-          'jsx'
-        ),
-        base(
-          'src/main.jsx',
-          `import React from 'react';\nimport ReactDOM from 'react-dom/client';\nimport App from './App.jsx';\n\nReactDOM.createRoot(document.getElementById('root')).render(\n  <React.StrictMode>\n    <App />\n  </React.StrictMode>\n);\n`,
-          'jsx'
-        ),
-      ];
-    }
 
     if (template === 'dashboard') {
       return [
         base('index.html', common['index.html'], 'html'),
         base('package.json', common['package.json'], 'json'),
-        base(
-          'src/App.jsx',
-          `import React, { useState, useEffect } from 'react';\n\nexport default function App() {\n  const [data, setData] = useState([]);\n  const [loading, setLoading] = useState(true);\n\n  useEffect(() => {\n    // Load sample data from PocketDB\n    const load = async () => {\n      try {\n        const res = await fetch('/api/collections/sample-data/documents');\n        const result = await res.json();\n        setData(result.documents || []);\n      } catch (e) {\n        setData([{ name: 'No data connected', type: 'offline' }]);\n      } finally {\n        setLoading(false);\n      }\n    };\n    load();\n  }, []);\n\n  if (loading) return <div>Loading…</div>;\n\n  return (\n    <div style={{ padding: '2rem', fontFamily: 'system-ui, sans-serif', maxWidth: '800px', margin: '0 auto' }}>\n      <h1>Dashboard</h1>\n      <table style={{ width: '100%', borderCollapse: 'collapse' }}>\n        <thead>\n          <tr style={{ borderBottom: '2px solid #e5e7eb' }}>\n            <th style={{ textAlign: 'left', padding: '0.75rem' }}>#</th>\n            <th style={{ textAlign: 'left', padding: '0.75rem' }}>Name</th>\n            <th style={{ textAlign: 'left', padding: '0.75rem' }}>Type</th>\n          </tr>\n        </thead>\n        <tbody>\n          {data.map((row, i) => (\n            <tr key={i} style={{ borderBottom: '1px solid #f3f4f6' }}>\n              <td style={{ padding: '0.75rem' }}>{i + 1}</td>\n              <td style={{ padding: '0.75rem' }}>{String(row.name || '—')}</td>\n              <td style={{ padding: '0.75rem' }}>{String(row.type || '—')}</td>\n            </tr>\n          ))}\n        </tbody>\n      </table>\n    </div>\n  );\n}\n`,
-          'jsx'
-        ),
-        base(
-          'src/main.jsx',
-          `import React from 'react';\nimport ReactDOM from 'react-dom/client';\nimport App from './App.jsx';\n\nReactDOM.createRoot(document.getElementById('root')).render(\n  <React.StrictMode>\n    <App />\n  </React.StrictMode>\n);\n`,
-          'jsx'
-        ),
+        base('src/App.jsx', dashboardApp, 'jsx'),
+        base('src/main.jsx', mainFile("import App from './App.jsx';"), 'jsx'),
+        base('src/styles.css', playgroundCss, 'css'),
       ];
     }
 
@@ -1435,21 +1690,20 @@ class PocketEngine {
       return [
         base('index.html', common['index.html'], 'html'),
         base('package.json', common['package.json'], 'json'),
-        base(
-          'src/App.jsx',
-          `import React, { useState } from 'react';\n\nexport default function App() {\n  const [code, setCode] = useState('console.log("Hello, PocketDB!")');\n  const [output, setOutput] = useState('');\n\n  const run = () => {\n    try {\n      const log = [];\n      const origLog = console.log;\n      console.log = (...args) => log.push(args.join(' '));\n      new Function(code)();\n      console.log = origLog;\n      setOutput(log.join('\\n') || '(no output)');\n    } catch (e) {\n      setOutput('Error: ' + e.message);\n    }\n  };\n\n  return (\n    <div style={{ padding: '2rem', fontFamily: 'system-ui, monospace', display: 'flex', gap: '1rem', flexDirection: 'column', height: '100vh', boxSizing: 'border-box' }}>\n      <h1>Component Playground</h1>\n      <textarea value={code} onChange={e => setCode(e.target.value)} style={{ flex: 1, fontFamily: 'monospace', fontSize: '0.9rem' }} />\n      <button onClick={run} style={{ padding: '0.5rem 1rem', cursor: 'pointer' }}>Run</button>\n      <pre style={{ flex: 1, background: '#f3f4f6', padding: '1rem', borderRadius: '4px', whiteSpace: 'pre-wrap' }}>{output}</pre>\n    </div>\n  );\n}\n`,
-          'jsx'
-        ),
-        base(
-          'src/main.jsx',
-          `import React from 'react';\nimport ReactDOM from 'react-dom/client';\nimport App from './App.jsx';\n\nReactDOM.createRoot(document.getElementById('root')).render(\n  <React.StrictMode>\n    <App />\n  </React.StrictMode>\n);\n`,
-          'jsx'
-        ),
+        base('src/App.jsx', playgroundApp, 'jsx'),
+        base('src/main.jsx', mainFile("import App from './App.jsx';"), 'jsx'),
+        base('src/styles.css', playgroundCss, 'css'),
       ];
     }
 
-    // Fallback to blank.
-    return this._starterFiles('blank', projectId, entryPoint);
+    // Blank React app (default).
+    return [
+      base('index.html', common['index.html'], 'html'),
+      base('package.json', common['package.json'], 'json'),
+      base('src/App.jsx', blankApp, 'jsx'),
+      base('src/main.jsx', mainFile("import App from './App.jsx';\nimport './styles.css';"), 'jsx'),
+      base('src/styles.css', baseCss, 'css'),
+    ];
   }
 
   _guessFileType(filePath) {

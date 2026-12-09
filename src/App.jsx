@@ -286,17 +286,34 @@ export default function App() {
     [afterConnect]
   );
 
+  /* Open the Web Studio from anywhere. Ensures there is a database to store
+     projects in (creating a default one when the workspace is empty), then
+     switches to the studio surface. Used by the Launchpad, navbar, command
+     palette and Alt+8 so every entry point behaves identically. */
+  const openWebStudio = useCallback(async () => {
+    try {
+      let list = databases;
+      if (!activeDb) list = await loadDatabases();
+      if (!activeDb && list.length === 0) {
+        await api.createDatabase('webstudio');
+        list = await loadDatabases();
+        setBanner({ kind: 'ok', text: 'Created a “webstudio” database to hold your web projects.' });
+      }
+      if (!activeDb && list.length > 0) setActiveDb(list[0].name);
+      setSurface('web');
+    } catch (err) {
+      setBanner({ kind: 'error', text: err.message });
+    }
+  }, [activeDb, databases, loadDatabases]);
+
   /* connect to a database and immediately open the Web Studio surface */
   const handleWebStudio = useCallback(
     async ({ info, conn }) => {
       setConnState({ info, conn });
       setConnectError(null);
-      await loadDatabases();
-      const list = await api.listDatabases();
-      if (list.length > 0) setActiveDb(list[0].name);
-      setSurface('web');
+      await openWebStudio();
     },
-    [loadDatabases]
+    [openWebStudio]
   );
 
   /** Back to the launchpad to switch data directory. */
@@ -767,7 +784,7 @@ export default function App() {
         5: () => setDialog({ kind: 'activity' }),
         6: () => activeDb && setDialog({ kind: 'trash' }),
         7: () => activeColl && setDialog({ kind: 'analyze' }),
-        8: () => activeDb && setSurface('web'),
+        8: () => openWebStudio(),
       };
       const jump = jumps[e.key];
       if (jump) {
@@ -777,7 +794,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [connState, activeDb, activeColl]);
+  }, [connState, activeDb, activeColl, openWebStudio]);
 
   /* ------------------------------ render ---------------------------- */
 
@@ -827,6 +844,10 @@ export default function App() {
     hasDb && {
       id: 'nav:files', group: 'Navigate', icon: ImageIcon,
       label: 'Files vault', run: () => setSurface('files'),
+    },
+    {
+      id: 'nav:web', group: 'Navigate', icon: Code,
+      label: 'Web Studio — build offline React apps', run: () => openWebStudio(),
     },
     ...databases.map((d) => ({
       id: `db:${d.name}`, group: 'Databases', icon: Database, label: d.name, run: () => openDb(d.name),
@@ -935,10 +956,6 @@ export default function App() {
       id: 'act:keys', group: 'Actions', icon: Keyboard,
       label: 'Keyboard shortcuts', run: () => setShortcutsOpen(true),
     },
-    hasDb && {
-      id: 'act:web-studio', group: 'Actions', icon: Code,
-      label: 'Web studio — offline React dev', run: () => setSurface('web'),
-    },
     {
       id: 'act:disconnect', group: 'Actions', icon: LogOut,
       label: 'Switch connection / directory', run: handleDisconnect,
@@ -974,6 +991,7 @@ export default function App() {
         onPalette={() => setPaletteOpen(true)}
         onDisconnect={handleDisconnect}
         onFilesVault={() => hasDb && setSurface('files')}
+        onWebStudio={openWebStudio}
         onImportDocs={() =>
           hasDb
           && setDialog({ kind: 'import-pick', db: activeDb, colls: dbObj?.collections.map((c) => c.name) || [] })
@@ -1060,6 +1078,8 @@ export default function App() {
               </Button>
             </div>
           </div>
+        ) : surface === 'web' ? (
+          <WebStudio db={activeDb} onClose={() => setSurface(activeColl ? 'coll' : 'home')} />
         ) : surface === 'files' ? (
           <FilesVault db={activeDb} key={activeDb} />
         ) : !activeColl ? (
@@ -1102,8 +1122,6 @@ export default function App() {
             coll={activeColl}
             stages={pipelineSpec}
           />
-        ) : surface === 'web' ? (
-          <WebStudio db={activeDb} onClose={() => setSurface('coll')} />
         ) : (
           /* collection surface */
           <>

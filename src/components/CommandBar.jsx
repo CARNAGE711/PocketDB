@@ -12,7 +12,7 @@
  * the right-edge (LogOut) button and the status-strip connection chip.
  */
 import {
-  Activity, Archive, ChevronDown, ChevronLeft, ChevronRight, Command, Database, Eye, Files, FileUp,
+  Activity, Archive, ChevronDown, ChevronLeft, ChevronRight, Code, Command, Database, Eye, Files, FileUp,
   FolderOpen, HardDrive, Image as ImageIcon, Layers, LogOut, Plus, RefreshCw, Search, SearchX, Star, Trash2, Workflow,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -61,6 +61,7 @@ export default function CommandBar({
   onOpenDb, onOpenColl, onCreateDb, onNewColl, onDropDb, onDropColl,
   onBack, canGoBack = false, backTitle = 'Back', onRefresh, onPalette, onDisconnect,
   onFilesVault, onImportDocs, onImportMongo, onSnapshots, onActivity, onTrash,
+  onWebStudio,
   pinnedColls = [], onTogglePin, recentColls = [],
 }) {
   const [dbMenu, setDbMenu] = useState(false);
@@ -73,8 +74,8 @@ export default function CommandBar({
   const db = databases.find((d) => d.name === activeDb) || null;
   const colls = db?.collections || [];
 
-  const surfaceLabel = surface === 'pipeline' ? 'Pipeline' : surface === 'files' ? 'Files vault' : null;
-  const SurfaceIcon = surface === 'pipeline' ? Workflow : Files;
+  const surfaceLabel = surface === 'pipeline' ? 'Pipeline' : surface === 'files' ? 'Files vault' : surface === 'web' ? 'Web Studio' : null;
+  const SurfaceIcon = surface === 'pipeline' ? Workflow : surface === 'web' ? Code : Files;
   const activeCollStats = colls.find((c) => c.name === activeColl) || null;
 
   /* labeled data-tool button (label hides on narrow windows) */
@@ -334,6 +335,14 @@ export default function CommandBar({
 
       {/* data tools — the dashboard's action cards, always one click away */}
       <div className="ml-2 flex shrink-0 items-center gap-0.5 border-l border-ink-700 pl-2">
+        <button
+          onClick={onWebStudio}
+          title="Web Studio — build and preview React apps offline (Alt+8)"
+          aria-label="Open Web Studio"
+          className={toolBtn}
+        >
+          <Code size={14} /> <span className="hidden lg:inline">Web Studio</span>
+        </button>
         <button
           onClick={onFilesVault}
           disabled={!activeDb}

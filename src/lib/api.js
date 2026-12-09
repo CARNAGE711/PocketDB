@@ -123,8 +123,8 @@ export const api = {
   /* projects */
   webProjectsList: (db) => call('web.projects.list', { db }),
   webProjectsGet: (db, id) => call('web.projects.get', { db, id }),
-  webProjectsCreate: (db, { name, description, template, entryPoint }) =>
-    call('web.projects.create', { db, name, description, template, entryPoint }),
+  webProjectsCreate: (db, { name, description, template, entryPoint, dataCollection, allowWrites }) =>
+    call('web.projects.create', { db, name, description, template, entryPoint, dataCollection, allowWrites }),
   webProjectsUpdate: (db, id, patch) => call('web.projects.update', { db, id, patch }),
   webProjectsDelete: (db, id) => call('web.projects.delete', { db, id }),
   webProjectsDuplicate: (db, id, name) => call('web.projects.duplicate', { db, id, name }),
@@ -144,6 +144,8 @@ export const api = {
   /* export / import */
   webProjectExport: (db, id) => call('web.project.export', { db, id }),
   webProjectImport: (db, project) => call('web.project.import', { db, project }),
+  webProjectExportFile: (db, id) => call('web.project.exportFile', { db, id }),
+  webProjectImportFile: (db) => call('web.project.importFile', { db }),
 
   /* server mode (localhost HTTP bridge) */
   serverStart: ({ port, token, lan } = {}) => call('server.start', { port, token, lan }),

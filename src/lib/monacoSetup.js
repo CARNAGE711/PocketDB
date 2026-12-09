@@ -8,14 +8,17 @@
 import * as monaco from 'monaco-editor';
 import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker';
 import JsonWorker from 'monaco-editor/esm/vs/language/json/json.worker?worker';
+import TsWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker?worker';
 import { loader } from '@monaco-editor/react';
 
 self.MonacoEnvironment = {
-  getWorker() {
-    // JSON is the only language we edit; the generic editor worker covers the rest.
-    return new JsonWorker();
+  getWorker(_workerId, label) {
+    // JSON and JS/TS get their language workers; everything else uses the
+    // generic editor worker. All workers are bundled locally (no CDN).
+    if (label === 'json') return new JsonWorker();
+    if (label === 'typescript' || label === 'javascript') return new TsWorker();
+    return new EditorWorker();
   },
 };
-void EditorWorker; // referenced so Vite emits the worker bundle
 
 loader.config({ monaco });

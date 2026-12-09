@@ -45,6 +45,10 @@
       "dist/**/*",
       "electron/**/*"
     ],
+    "asarUnpack": [
+      "node_modules/esbuild/**",
+      "node_modules/@esbuild/**"
+    ],
     "extraResources": [
       {
         "from": "electron/mcp-server.cjs",

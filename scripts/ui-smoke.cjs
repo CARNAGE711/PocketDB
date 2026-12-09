@@ -39,11 +39,16 @@ seed.saveView('uitest', {
 try { execSync('taskkill /F /IM PocketDB.exe', { stdio: 'ignore' }); } catch { /* none */ }
 try { execSync('taskkill /F /IM electron.exe', { stdio: 'ignore' }); } catch { /* none */ }
 
-const child = spawn(electron, ['.', `--remote-debugging-port=${PORT}`], {
-  cwd: repo,
-  env: { ...process.env, POCKETDB_DATA_DIR: dataDir },
-  stdio: ['ignore', 'pipe', 'pipe'],
-});
+const child = process.env.POCKETDB_EXE
+  ? spawn(process.env.POCKETDB_EXE, [`--remote-debugging-port=${PORT}`], {
+    env: { ...process.env, POCKETDB_DATA_DIR: dataDir },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  : spawn(electron, ['.', `--remote-debugging-port=${PORT}`], {
+    cwd: repo,
+    env: { ...process.env, POCKETDB_DATA_DIR: dataDir },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
 let appLog = '';
 child.stdout.on('data', (d) => { appLog += d.toString(); });
 child.stderr.on('data', (d) => { appLog += d.toString(); });
@@ -74,6 +79,7 @@ async function target() {
   let nextId = 1;
   const pending = new Map();
   const errors = [];
+  let previewSession = null;
   ws.onmessage = (event) => {
     const msg = JSON.parse(event.data);
     if (msg.id) {
@@ -85,6 +91,9 @@ async function target() {
       }
       return;
     }
+    if (msg.method === 'Target.attachedToTarget') {
+      if (msg.params?.targetInfo?.type === 'iframe') previewSession = msg.params.sessionId;
+    }
     if (msg.method === 'Runtime.exceptionThrown') {
       errors.push(msg.params.exceptionDetails?.exception?.description || msg.params.exceptionDetails?.text || 'exception');
     }
@@ -93,10 +102,10 @@ async function target() {
     }
   };
 
-  const send = (method, params = {}) => new Promise((resolve, reject) => {
+  const send = (method, params = {}, sessionId = undefined) => new Promise((resolve, reject) => {
     const id = nextId++;
     pending.set(id, { resolve, reject });
-    ws.send(JSON.stringify({ id, method, params }));
+    ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
     setTimeout(() => {
       if (pending.has(id)) {
         pending.delete(id);
@@ -116,6 +125,15 @@ async function target() {
       throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text);
     }
     return res.result.value;
+  };
+
+  const waitForEval = async (expression, label, ms = 20000) => {
+    const started = Date.now();
+    while (Date.now() - started < ms) {
+      if (await evalJs(expression)) return true;
+      await sleep(250);
+    }
+    throw new Error(`timed out waiting for "${label}"`);
   };
 
   const bodyText = () => evalJs('document.body.innerText');
@@ -146,6 +164,7 @@ async function target() {
 
   await send('Runtime.enable');
   await send('Page.enable');
+  await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
 
   /* connect (launchpad) — force the seeded directory even if a favorite auto-connected */
   let text = await bodyText();
@@ -164,6 +183,26 @@ async function target() {
     return inp.value;
   })()`);
   assert.strictEqual(setUri, uri, 'URI input accepted the test path');
+
+  /* Launchpad → Open Web Studio, then return to the launchpad to connect normally. */
+  assert.ok(await clickText('Open Web Studio'), 'launchpad Web Studio button');
+  text = await waitFor('No web project selected', 'studio from launchpad', 20000);
+  assert.ok(text.includes('PocketDB Web Studio'), 'launchpad opened the studio');
+  assert.ok(await clickAria('Close Web Studio'), 'studio close button');
+  await waitFor('Collections', 'dashboard after studio');
+  assert.ok(await clickAria('Connections'), 'connections button');
+  await waitFor('Connect', 'launchpad again');
+  const setUriAgain = await evalJs(`(() => {
+    const inp = [...document.querySelectorAll('input')].find((i) => i.placeholder && i.placeholder.includes('pocketdb://'));
+    if (!inp) return 'no-input';
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+    setter.call(inp, ${JSON.stringify(uri)});
+    inp.dispatchEvent(new Event('input', { bubbles: true }));
+    return inp.value;
+  })()`);
+  assert.strictEqual(setUriAgain, uri, 'URI restored after studio round-trip');
+  ok('launchpad opens Web Studio and returns cleanly');
+
   const clicked = await clickText('Connect');
   assert.ok(clicked, 'Connect button present');
   try {
@@ -270,8 +309,109 @@ async function target() {
   text = await waitFor('view of people', 'read-only view surface');
   const hasInsert = await evalJs(`[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Insert')`);
   assert.strictEqual(hasInsert, false, 'view hides Insert');
+  {
+    const started = Date.now();
+    while (Date.now() - started < 8000) {
+      text = await bodyText();
+      if (text.includes('Ada') && text.includes('Grace') && !text.includes('Linus')) break;
+      await sleep(200);
+    }
+  }
   assert.ok(text.includes('Ada') && text.includes('Grace') && !text.includes('Linus'), 'view pipeline results only');
   ok('saved view opens read-only with pipeline results');
+
+  /* ---- Web Studio: open with Alt+8, create a project, build + preview ---- */
+  await evalJs(`window.dispatchEvent(new KeyboardEvent('keydown', { key: '8', altKey: true, bubbles: true }))`);
+  try {
+    text = await waitFor('No web project selected', 'web studio welcome');
+  } catch (err) {
+    console.error('DEBUG body after Alt+8:\n' + (await bodyText()).slice(0, 1600));
+    throw err;
+  }
+  assert.ok(text.includes('PocketDB Web Studio'), 'studio shell visible');
+  assert.ok(await clickText('New web project'), 'new project CTA');
+  await waitFor('Starter template', 'project dialog');
+  const projectName = await evalJs(`(() => {
+    const modal = document.querySelector('.fixed.inset-0');
+    const input = modal && modal.querySelector('input');
+    if (!input) return 'no-input';
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+    setter.call(input, 'UITest App');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    return input.value;
+  })()`);
+  assert.strictEqual(projectName, 'UITest App', 'project name accepted');
+  assert.ok(await clickText('Create project'), 'create project button');
+  await waitFor('UITest App', 'project opened');
+  await waitForEval(
+    `Boolean(document.querySelector('iframe[title="Web Studio preview"]')?.src.startsWith('blob:'))`,
+    'sandboxed preview iframe'
+  );
+  await waitForEval(`Boolean(document.querySelector('.monaco-editor'))`, 'Monaco editor');
+  text = await bodyText();
+  assert.ok(text.includes('main.jsx') && text.includes('App.jsx'), 'explorer lists starter files');
+  assert.ok(text.includes('Built') || text.includes('Run'), 'status bar build state');
+  ok('Web Studio opens from Alt+8, creates a project and mounts a preview');
+
+  /* The preview bridge: window.PocketDB.find() resolves through the studio.
+     The sandboxed preview is an out-of-process iframe, auto-attached above. */
+  {
+    const started = Date.now();
+    while (!previewSession && Date.now() - started < 15000) await sleep(250);
+  }
+  assert.ok(previewSession, 'preview iframe target attached');
+  const evalPreview = async (expression, awaitPromise = true) => {
+    const res = await send('Runtime.evaluate', {
+      expression,
+      returnByValue: true,
+      awaitPromise,
+      userGesture: true,
+    }, previewSession);
+    if (res.exceptionDetails) {
+      throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text);
+    }
+    return res.result.value;
+  };
+  {
+    const started = Date.now();
+    let ready = false;
+    while (!ready && Date.now() - started < 10000) {
+      try { ready = (await evalPreview('typeof window.PocketDB')) === 'object'; } catch { /* loading */ }
+      if (!ready) await sleep(250);
+    }
+    assert.ok(ready, 'preview frame exposes window.PocketDB');
+  }
+  const bridgeResult = await evalPreview(
+    `window.PocketDB.find('people').then((r) => ({ total: r.total, names: r.documents.map((d) => d.name).sort() }))`
+  );
+  assert.strictEqual(bridgeResult.total, 3, 'SDK find returns all people');
+  assert.deepStrictEqual(bridgeResult.names, ['Ada', 'Grace', 'Linus'], 'SDK find returns real rows');
+  const writeAttempt = await evalPreview(
+    `window.PocketDB.insert({ name: 'Blocked' }).then(() => 'allowed').catch((e) => 'blocked: ' + e.message)`
+  );
+  assert.ok(String(writeAttempt).startsWith('blocked:'), 'writes are blocked by default');
+  ok('preview bridge reads PocketDB data and blocks writes by default');
+
+  /* Preview console capture (the runtime shim forwards console.* to the studio). */
+  await evalPreview(`console.log('hello from the preview')`, false);
+  await evalJs(`(() => {
+    const tab = [...document.querySelectorAll('button')].find((b) => b.textContent.startsWith('Preview Console'));
+    tab?.click();
+  })()`);
+  text = await waitFor('hello from the preview', 'preview console output');
+  assert.ok(/preview console/i.test(text), 'console panel active');
+  ok('preview console messages reach the studio');
+
+  /* Close from the activity bar, then reopen from the navbar. */
+  assert.ok(await clickAria('Close Web Studio'), 'close studio button');
+  await waitFor('view of people', 'back to collection surface');
+  assert.ok(await clickAria('Open Web Studio'), 'navbar Web Studio launcher');
+  await waitFor('UITest App', 'studio reopened from navbar');
+  await waitForEval(
+    `Boolean(document.querySelector('iframe[title="Web Studio preview"]')?.src.startsWith('blob:'))`,
+    'preview after navbar reopen'
+  );
+  ok('studio closes cleanly and reopens from the navbar');
 
   /* IPC-level checks for schedule + MCP config */
   const sched = await evalJs(`window.pocketdb.call('snapshots.scheduleGet', {}).then((r) => r.data)`);

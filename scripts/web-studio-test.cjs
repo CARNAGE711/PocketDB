@@ -51,7 +51,7 @@ ok('updatedAt changed', updated.updatedAt !== p1.updatedAt);
 
 /* ---- get project with files ---- */
 const proj = e.getWebProject('webstudio', p1.id);
-ok('getProject returns files', proj.files.length === 4);
+ok('getProject returns files', proj.files.length === 5);
 ok('getProject has metadata', proj.name === 'My App v2');
 
 /* ---- rename file ---- */
@@ -65,13 +65,13 @@ ok('old path gone', readOld === null);
 /* ---- delete file ---- */
 e.deleteWebProjectFile('webstudio', p1.id, 'src/main.jsx');
 ok('file deleted', e.readWebProjectFile('webstudio', p1.id, 'src/main.jsx') === null);
-ok('remaining file count', e.getWebProject('webstudio', p1.id).files.length === 3);
+ok('remaining file count', e.getWebProject('webstudio', p1.id).files.length === 4);
 
 /* ---- duplicate project ---- */
 const dup = e.duplicateWebProject('webstudio', p1.id, 'My App Copy');
 ok('project duplicated', dup.id !== p1.id && dup.name === 'My App Copy');
 const dupFiles = e.getWebProject('webstudio', dup.id).files;
-ok('duplicate has files', dupFiles.length === 3 && dupFiles.some((f) => f.content.includes('<h1>Hi</h1>')));
+ok('duplicate has files', dupFiles.length === 4 && dupFiles.some((f) => f.content.includes('<h1>Hi</h1>')));
 
 /* ---- build logs ---- */
 e.addWebBuildLog('webstudio', p1.id, { stage: 'bundle', status: 'ok', output: 'bundled 1 file', durationMs: 150 });
@@ -103,9 +103,9 @@ const pDash = e.createWebProject('webstudio', {
   template: 'dashboard',
   entryPoint: 'src/App.jsx',
 });
-ok('dashboard template created', pDash.files.length >= 3);
+ok('dashboard template created', pDash.files.length >= 4);
 const dashboardApp = pDash.files.find((f) => f.path === 'src/App.jsx');
-ok('dashboard App.jsx has data fetch', dashboardApp.content.includes('fetch') && dashboardApp.content.includes('useState'));
+ok('dashboard App.jsx uses PocketDB bridge', dashboardApp.content.includes('window.PocketDB') && dashboardApp.content.includes('useState'));
 
 /* ---- playground template ---- */
 const pPlay = e.createWebProject('webstudio', {
@@ -113,12 +113,46 @@ const pPlay = e.createWebProject('webstudio', {
   template: 'playground',
   entryPoint: 'src/App.jsx',
 });
-ok('playground template created', pPlay.files.length >= 3);
+ok('playground template created', pPlay.files.length >= 4);
 const playgroundApp = pPlay.files.find((f) => f.path === 'src/App.jsx');
-ok('playground App.jsx has console.log capture', playgroundApp.content.includes('console.log'));
+ok('playground App.jsx has interactive state', playgroundApp.content.includes('useState') && playgroundApp.content.includes('onClick'));
 
 /* ---- templates share package.json ---- */
 ok('all templates have package.json', pDash.files.some((f) => f.path === 'package.json') && pPlay.files.some((f) => f.path === 'package.json'));
+
+/* ---- creating projects preserves earlier projects' files ---- */
+const preserve = e.createWebProject('webstudio', {
+  name: 'Preserve',
+  template: 'blank',
+  entryPoint: 'src/main.jsx',
+});
+e.writeWebProjectFile('webstudio', preserve.id, 'src/App.jsx', 'export default () => <b>keep</b>;\n', 'jsx');
+const beforeCount = e.getWebProject('webstudio', pDash.id).files.length;
+const preserveAgain = e.createWebProject('webstudio', {
+  name: 'Preserve 2',
+  template: 'blank',
+  entryPoint: 'src/main.jsx',
+});
+ok('creating a project preserves other projects files', e.getWebProject('webstudio', pDash.id).files.length === beforeCount);
+ok('new project has its own starter files', e.getWebProject('webstudio', preserveAgain.id).files.length >= 4);
+
+/* ---- duplicating preserves everybody else ---- */
+const dupOfPreserve = e.duplicateWebProject('webstudio', preserve.id);
+const dashAfterDup = e.getWebProject('webstudio', pDash.id);
+ok('duplicating preserves other projects files', dashAfterDup.files.length === beforeCount);
+ok('duplicate copies edited file', dupOfPreserve.files.some((f) => f.path === 'src/App.jsx' && f.content.includes('keep')));
+ok('duplicate retained starter files', dupOfPreserve.files.length >= 4);
+
+/* ---- update metadata roundtrip ---- */
+const metaUpdated = e.updateWebProject('webstudio', preserve.id, {
+  name: 'Preserve renamed',
+  description: 'updated',
+  entryPoint: 'src/main.jsx',
+  dataCollection: 'people',
+  allowWrites: true,
+});
+ok('update keeps data collection', metaUpdated.dataCollection === 'people');
+ok('update keeps allow writes', metaUpdated.allowWrites === true);
 
 /* ---- empty DB state ---- */
 e.createDatabase('empty');
