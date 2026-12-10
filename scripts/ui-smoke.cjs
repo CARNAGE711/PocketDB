@@ -14,6 +14,36 @@ const PORT = 9333;
 const dataDir = path.join(os.tmpdir(), 'pocketdb-ui-' + Date.now());
 const uri = 'pocketdb:///' + dataDir.replace(/\\/g, '/');
 
+/* A real React project folder, imported through the folder-picker IPC path. */
+const importDir = path.join(os.tmpdir(), 'pocketdb-ui-react-' + Date.now());
+fs.mkdirSync(path.join(importDir, 'src', 'components'), { recursive: true });
+fs.writeFileSync(path.join(importDir, 'package.json'), JSON.stringify({
+  name: 'ui-folder-app',
+  private: true,
+  description: 'UI smoke imported React folder',
+  dependencies: { react: '^18.3.1', 'react-dom': '^18.3.1' },
+}, null, 2));
+fs.writeFileSync(path.join(importDir, 'index.html'), '<!doctype html><html><head><meta charset="utf-8"><title>UI folder app</title></head><body><div id="app"></div><script type="module" src="/src/main.jsx"></script></body></html>');
+fs.writeFileSync(path.join(importDir, 'src', 'main.jsx'), `import React from 'react';
+import { createRoot } from 'react-dom/client';
+import App from '@/App';
+import './styles.css';
+createRoot(document.getElementById('app')).render(
+  <React.StrictMode><App /></React.StrictMode>
+);
+`);
+fs.writeFileSync(path.join(importDir, 'src', 'App.jsx'), `import Badge from './components/Badge';
+export default function App() {
+  return <main className="folder-shell"><h1>FOLDER_IMPORT_BUILD_OK</h1><Badge /></main>;
+}
+`);
+fs.writeFileSync(path.join(importDir, 'src', 'components', 'Badge.jsx'), `export default function Badge() {
+  return <span className="folder-badge">Imported from disk</span>;
+}
+`);
+fs.writeFileSync(path.join(importDir, 'src', 'styles.css'), '.folder-shell{min-height:100vh;padding:24px;background:#0b0f14;color:#e6e9ef;font-family:system-ui}.folder-badge{color:#34d399}');
+fs.writeFileSync(path.join(importDir, '.env'), 'MUST_NOT_BE_IMPORTED=1\n');
+
 /* seed the data directory */
 const seed = new PocketEngine(dataDir);
 if (seed.listDatabases().some((d) => d.name === 'pocketdb-demo')) seed.dropDatabase('pocketdb-demo');
@@ -329,6 +359,7 @@ async function target() {
     throw err;
   }
   assert.ok(text.includes('New web project'), 'studio shell visible');
+  assert.ok(text.includes('Open React folder'), 'welcome offers folder import');
   assert.ok(await clickText('New web project'), 'new project CTA');
   await waitFor('Blank app', 'project dialog');
   const projectName = await evalJs(`(() => {
@@ -489,6 +520,73 @@ async function target() {
   );
   ok('studio closes cleanly and reopens from the navbar');
 
+  /* ---- Open a real React folder through the IPC folder-import path ---- */
+  const importResult = await evalJs(
+    `window.pocketdb.call('web.project.importFolder', { db: 'uitest', path: ${JSON.stringify(importDir)} }).then((r) => r)`
+  );
+  assert.ok(importResult && importResult.ok, `folder import IPC: ${JSON.stringify(importResult)}`);
+  assert.strictEqual(importResult.data.canceled, false, 'folder import was not canceled');
+  assert.strictEqual(importResult.data.project.name, 'ui-folder-app', 'folder project name');
+  assert.ok(importResult.data.stats.files >= 5, 'folder files imported');
+  assert.ok(importResult.data.project.sourcePath.toLowerCase().endsWith(path.basename(importDir).toLowerCase()), 'folder source path recorded');
+  ok('IPC imports a React project folder and keeps its source path');
+
+  /* Remount Web Studio so the projects list reloads, then auto-open the newest project. */
+  assert.ok(await clickAria('Close Web Studio'), 'close studio before folder reopen');
+  await waitFor('view of people', 'back to collection surface before folder reopen');
+  assert.ok(await clickAria('Open Web Studio'), 'reopen studio for folder project');
+  text = await waitFor('ui-folder-app', 'imported folder project opened', 20000);
+  assert.ok(text.includes('index.html') || text.includes('main.jsx'), 'imported file tree visible');
+  await waitForEval(
+    `Boolean(document.querySelector('iframe[title="Web Studio preview"]')?.src.startsWith('blob:'))`,
+    'imported folder preview'
+  );
+  {
+    const started = Date.now();
+    let rendered = false;
+    while (!rendered && Date.now() - started < 15000) {
+      try {
+        rendered = await evalPreview(`document.body.innerText.includes('FOLDER_IMPORT_BUILD_OK')`);
+      } catch { /* iframe still loading */ }
+      if (!rendered) await sleep(250);
+    }
+    assert.ok(rendered, 'imported folder preview renders its React app');
+  }
+  ok('imported React folder builds and mounts with @/ aliases');
+
+  /* ---- Integrated terminal: real command in the imported folder ---- */
+  await evalJs(`document.querySelector('[data-drawer-tab="terminal"]')?.click()`);
+  await waitForEval(`Boolean(document.querySelector('[data-testid="terminal-input"]'))`, 'terminal input');
+  const termCwd = await evalJs(`document.querySelector('[data-testid="terminal-cwd"]')?.textContent || ''`);
+  assert.ok(
+    termCwd.toLowerCase().includes(path.basename(importDir).toLowerCase()),
+    `terminal cwd should be the imported folder (got "${termCwd}")`
+  );
+  const termCommand = `node -e "console.log('POCKETDB_TERM_'+'UI_OK')"`;
+  const typedCommand = await evalJs(`(() => {
+    const input = document.querySelector('[data-testid="terminal-input"]');
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+    setter.call(input, ${JSON.stringify(termCommand)});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    return input.value;
+  })()`);
+  assert.strictEqual(typedCommand, termCommand, 'terminal input accepted the command');
+  await evalJs(`document.querySelector('[data-testid="terminal-run"]')?.click()`);
+  text = await waitFor('POCKETDB_TERM_UI_OK', 'terminal command output', 25000);
+  assert.ok(text.includes('POCKETDB_TERM_UI_OK'), 'terminal streams stdout');
+  ok('integrated terminal runs commands in the imported project folder');
+
+  /* The projects dialog exposes both import paths. */
+  await evalJs(`(() => {
+    const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Projects');
+    b?.click();
+  })()`);
+  text = await waitFor('Open React folder', 'projects dialog folder action');
+  assert.ok(text.includes('ui-folder-app'), 'imported folder listed in project manager');
+  assert.ok(text.includes(importDir) || text.includes(path.basename(importDir)), 'project manager shows the source folder');
+  await clickAria('Close dialog');
+  ok('project manager distinguishes folder imports from JSON imports');
+
   /* IPC-level checks for schedule + MCP config */
   const sched = await evalJs(`window.pocketdb.call('snapshots.scheduleGet', {}).then((r) => r.data)`);
   assert.ok(sched && sched.intervalMinutes >= 1, 'schedule defaults');
@@ -510,6 +608,7 @@ async function target() {
   child.kill();
   try { execSync('taskkill /F /IM electron.exe', { stdio: 'ignore' }); } catch { /* gone */ }
   fs.rmSync(dataDir, { recursive: true, force: true });
+  fs.rmSync(importDir, { recursive: true, force: true });
   process.exit(0);
 })().catch(async (err) => {
   console.error('\nUI SMOKE FAILED:', err.message);
@@ -517,5 +616,6 @@ async function target() {
   console.error(appLog.split(/\r?\n/).slice(-30).join('\n'));
   try { child.kill(); } catch { /* ignore */ }
   try { execSync('taskkill /F /IM electron.exe', { stdio: 'ignore' }); } catch { /* ignore */ }
+  fs.rmSync(importDir, { recursive: true, force: true });
   process.exit(1);
 });

@@ -92,12 +92,208 @@ function loaderFor(filePath) {
   if (ext === '.jsx') return 'jsx';
   if (ext === '.tsx') return 'tsx';
   if (ext === '.ts') return 'ts';
-  if (ext === '.js' || ext === '.mjs' || ext === '.cjs') return 'js';
+  // Many CRA-era projects keep JSX inside .js files. esbuild's JSX loader is
+  // a superset of its JS loader, so this is safe for plain JavaScript too.
+  if (ext === '.js' || ext === '.mjs' || ext === '.cjs') return 'jsx';
   if (ext === '.json') return 'json';
   if (ext === '.css') return 'css';
   if (ext === '.svg') return 'dataurl';
   if (ext === '.md' || ext === '.txt') return 'text';
   return 'text';
+}
+
+const ASSET_LOADERS = {
+  '.png': 'dataurl',
+  '.jpg': 'dataurl',
+  '.jpeg': 'dataurl',
+  '.gif': 'dataurl',
+  '.webp': 'dataurl',
+  '.avif': 'dataurl',
+  '.ico': 'dataurl',
+  '.svg': 'dataurl',
+  '.woff': 'dataurl',
+  '.woff2': 'dataurl',
+  '.ttf': 'dataurl',
+  '.otf': 'dataurl',
+  '.eot': 'dataurl',
+  '.mp3': 'dataurl',
+  '.wav': 'dataurl',
+  '.mp4': 'dataurl',
+  '.webm': 'dataurl',
+  '.pdf': 'dataurl',
+};
+
+/** Keep disk fallbacks inside the imported project root. */
+function insideRoot(root, candidate) {
+  if (!root) return false;
+  const relative = path.relative(root, candidate);
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+}
+
+function isFile(filePath) {
+  try {
+    return fs.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve a non-virtual import against the imported project folder. This is
+ * only used when the user opened a real folder: node_modules stays on disk
+ * (no network) and binary assets that were not copied into PocketDB are still
+ * available to the compiler.
+ */
+function resolveDiskImport(root, importer, request) {
+  if (!root) return null;
+  const clean = String(request || '');
+
+  if (clean.startsWith('/')) {
+    const rel = normalizePath(clean);
+    for (const candidate of [
+      path.join(root, 'public', rel),
+      path.join(root, rel),
+    ]) {
+      if (insideRoot(root, candidate) && isFile(candidate)) return candidate;
+    }
+    return null;
+  }
+
+  if (clean.startsWith('.')) {
+    const importerDir = importer && path.isAbsolute(importer)
+      ? path.dirname(importer)
+      : path.join(root, importer ? path.posix.dirname(importer) : '');
+    const candidate = path.resolve(importerDir, clean);
+    if (insideRoot(root, candidate) && isFile(candidate)) return candidate;
+    return null;
+  }
+
+  return null;
+}
+
+/** Vite-style aliases handled offline: @/ and ~/ both point at src/. */
+function resolveAlias(byPath, importer, request, aliases = []) {
+  for (const alias of aliases) {
+    let target = null;
+    if (alias.wildcard) {
+      if (!request.startsWith(alias.prefix)) continue;
+      target = normalizePath(`${alias.target}${request.slice(alias.prefix.length)}`);
+    } else {
+      if (request !== alias.prefix) continue;
+      target = normalizePath(alias.target);
+    }
+    if (!target) continue;
+    if (byPath[target]) return target;
+    for (const ext of RESOLVE_EXTENSIONS) {
+      if (byPath[target + ext]) return target + ext;
+    }
+    for (const index of INDEX_FILES) {
+      const candidate = normalizePath(`${target}/${index}`);
+      if (byPath[candidate]) return candidate;
+    }
+  }
+
+  if (!request.startsWith('@/') && !request.startsWith('~/')) return null;
+  const base = normalizePath(`src/${request.slice(2)}`);
+  if (byPath[base]) return base;
+  for (const ext of RESOLVE_EXTENSIONS) {
+    if (byPath[base + ext]) return base + ext;
+  }
+  for (const index of INDEX_FILES) {
+    const candidate = normalizePath(`${base}/${index}`);
+    if (byPath[candidate]) return candidate;
+  }
+  return null;
+}
+
+/** Strip // and /* *\/ comments plus trailing commas from tsconfig-style JSON. */
+function parseJsonLoose(text) {
+  let output = '';
+  let inString = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    const next = text[i + 1];
+    if (inLineComment) {
+      if (char === '\n') {
+        inLineComment = false;
+        output += char;
+      }
+      continue;
+    }
+    if (inBlockComment) {
+      if (char === '*' && next === '/') {
+        inBlockComment = false;
+        i += 1;
+      }
+      continue;
+    }
+    if (inString) {
+      output += char;
+      if (char === '\\') {
+        output += next || '';
+        i += 1;
+      } else if (char === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+      output += char;
+      continue;
+    }
+    if (char === '/' && next === '/') {
+      inLineComment = true;
+      i += 1;
+      continue;
+    }
+    if (char === '/' && next === '*') {
+      inBlockComment = true;
+      i += 1;
+      continue;
+    }
+    output += char;
+  }
+  return JSON.parse(output.replace(/,\s*([}\]])/g, '$1'));
+}
+
+/**
+ * Read TypeScript/JavaScript path aliases ("@ui/*": ["src/ui/*"]). Vite and
+ * CRA projects often rely on these, so the offline compiler honors them too.
+ */
+function readProjectAliases(byPath) {
+  const aliases = [];
+  for (const name of ['tsconfig.json', 'jsconfig.json', 'tsconfig.app.json']) {
+    const file = byPath[name];
+    if (!file) continue;
+    let config;
+    try {
+      config = parseJsonLoose(file.content || '');
+    } catch {
+      continue;
+    }
+    const options = config && config.compilerOptions;
+    if (!options || !options.paths) continue;
+    const baseUrl = typeof options.baseUrl === 'string' ? options.baseUrl : '.';
+    for (const [pattern, targets] of Object.entries(options.paths)) {
+      if (!pattern || pattern === '*' || !Array.isArray(targets) || targets.length === 0) continue;
+      const first = String(targets[0] || '');
+      if (!first) continue;
+      if (pattern.endsWith('/*')) {
+        const prefix = pattern.slice(0, -1);
+        const target = normalizePath(path.posix.join(baseUrl, first.replace(/\*$/, '')));
+        if (prefix && target) aliases.push({ prefix, target: `${target}/`, wildcard: true });
+      } else {
+        const target = normalizePath(path.posix.join(baseUrl, first));
+        if (pattern && target) aliases.push({ prefix: pattern, target, wildcard: false });
+      }
+    }
+  }
+  // Longest prefix first so "@ui/icons" wins over "@ui".
+  aliases.sort((a, b) => b.prefix.length - a.prefix.length);
+  return aliases;
 }
 
 function jsxOptions() {
@@ -263,6 +459,15 @@ async function buildWebProject({ project, files }) {
   const startedAt = Date.now();
   const steps = [];
   const errors = [];
+  const sourcePath = project.sourcePath && fs.existsSync(project.sourcePath)
+    ? path.resolve(project.sourcePath)
+    : null;
+  const diskReact = Boolean(
+    sourcePath &&
+    fs.existsSync(path.join(sourcePath, 'node_modules', 'react', 'package.json')) &&
+    fs.existsSync(path.join(sourcePath, 'node_modules', 'react-dom', 'package.json'))
+  );
+  const mountId = /^[A-Za-z0-9_-]{1,64}$/.test(project.mountId || '') ? project.mountId : 'root';
 
   const finish = (ok, extra = {}) => ({
     ok,
@@ -290,6 +495,7 @@ async function buildWebProject({ project, files }) {
     pushStep('load', 'error', message, Date.now() - loadStart, errors);
     return finish(false);
   }
+  const projectAliases = readProjectAliases(byPath);
   pushStep('load', 'ok', `Loaded ${Object.keys(byPath).length} file(s) from the database.`, Date.now() - loadStart);
 
   let esbuild;
@@ -384,6 +590,10 @@ async function buildWebProject({ project, files }) {
       export default D;
       export const createPortal = D.createPortal;
       export const flushSync = D.flushSync;
+      export const render = D.render;
+      export const hydrate = D.hydrate;
+      export const unmountComponentAtNode = D.unmountComponentAtNode;
+      export const findDOMNode = D.findDOMNode;
       export const unstable_batchedUpdates = D.unstable_batchedUpdates;
       export const version = D.version;
     `,
@@ -422,15 +632,29 @@ async function buildWebProject({ project, files }) {
   const virtualPlugin = {
     name: 'pocketdb-virtual-files',
     setup(build) {
-      build.onResolve({ filter: /^react(\/jsx-runtime|\/jsx-dev-runtime)?$/ }, (args) => ({
-        path: args.path,
-        namespace: 'pocketdb-module',
-      }));
-      build.onResolve({ filter: /^react-dom(\/client)?$/ }, (args) => ({
-        path: args.path,
-        namespace: 'pocketdb-module',
-      }));
+      // When the project was imported from disk and ships React locally, let
+      // esbuild use that copy (and every other installed package). This keeps
+      // real-world projects working without a network or an npm install.
+      if (!diskReact) {
+        build.onResolve({ filter: /^react(\/jsx-runtime|\/jsx-dev-runtime)?$/ }, (args) => ({
+          path: args.path,
+          namespace: 'pocketdb-module',
+        }));
+        build.onResolve({ filter: /^react-dom(\/client)?$/ }, (args) => ({
+          path: args.path,
+          namespace: 'pocketdb-module',
+        }));
+      }
+
       build.onResolve({ filter: /.*/ }, (args) => {
+        // The synthetic entry import uses a scheme so it can never fall back
+        // to a path on disk (on Windows resolveDir "/" is ambiguous).
+        if (args.path.startsWith('pocketdb-entry:')) {
+          return {
+            path: normalizePath(args.path.slice('pocketdb-entry:'.length)),
+            namespace: 'pocketdb-file',
+          };
+        }
         if (args.path.startsWith('http://') || args.path.startsWith('https://')) {
           return {
             errors: [{
@@ -439,19 +663,49 @@ async function buildWebProject({ project, files }) {
             }],
           };
         }
-        if (args.path.startsWith('.') || args.path.startsWith('/')) {
-          const resolved = resolveVirtualImport(byPath, args.importer, args.path);
-          if (!resolved) {
-            return {
-              errors: [{
-                text: `Cannot resolve import "${args.path}" from "${args.importer || 'entry'}". Create the file or fix the relative path.`,
-                location: { file: args.importer },
-              }],
-            };
-          }
-          if (resolved.endsWith('.css')) importedCss.add(resolved);
-          return { path: resolved, namespace: 'pocketdb-file' };
+
+        // Files loaded from the imported project's node_modules are resolved
+        // by esbuild itself. Only virtual PocketDB files need our resolver.
+        if (args.importer && path.isAbsolute(args.importer)) return null;
+
+        const alias = resolveAlias(byPath, args.importer, args.path, projectAliases);
+        if (alias) {
+          if (alias.endsWith('.css')) importedCss.add(alias);
+          return { path: alias, namespace: 'pocketdb-file' };
         }
+
+        if (args.path.startsWith('.') || args.path.startsWith('/')) {
+          const resolved = args.path.startsWith('/')
+            ? resolveVirtualImport(byPath, '', args.path)
+            : resolveVirtualImport(byPath, args.importer, args.path);
+          if (resolved) {
+            if (resolved.endsWith('.css')) importedCss.add(resolved);
+            return { path: resolved, namespace: 'pocketdb-file' };
+          }
+          // Binary assets skipped during import (images, fonts, media) still
+          // live in the source folder and can be loaded from disk.
+          const disk = resolveDiskImport(sourcePath, args.importer, args.path);
+          if (disk) return { path: disk };
+          return {
+            errors: [{
+              text: `Cannot resolve import "${args.path}" from "${args.importer || 'entry'}". Create the file or fix the relative path.`,
+              location: { file: args.importer },
+            }],
+          };
+        }
+
+        // Project-relative paths such as "src/App.jsx" or public files.
+        if (sourcePath) {
+          const direct = byPath[normalizePath(args.path)];
+          if (direct) return { path: direct.path, namespace: 'pocketdb-file' };
+        }
+
+        if (diskReact || (sourcePath && fs.existsSync(path.join(sourcePath, 'node_modules')))) {
+          // Default esbuild resolution finds packages in the imported
+          // project's node_modules, entirely from local disk.
+          return null;
+        }
+
         return {
           errors: [{
             text: `Package "${args.path}" is not available offline. Only "react" and "react-dom" are pre-bundled.`,
@@ -459,12 +713,16 @@ async function buildWebProject({ project, files }) {
           }],
         };
       });
+
       build.onLoad({ filter: /.*/, namespace: 'pocketdb-file' }, (args) => {
         const file = byPath[args.path];
+        const resolveDir = sourcePath
+          ? path.join(sourcePath, path.posix.dirname(args.path))
+          : '/';
         return {
           contents: file.content || '',
           loader: loaderFor(args.path),
-          resolveDir: '/',
+          resolveDir: fs.existsSync(resolveDir) ? resolveDir : sourcePath || '/',
         };
       });
       build.onLoad({ filter: /.*/, namespace: 'pocketdb-module' }, (args) => ({
@@ -478,8 +736,8 @@ async function buildWebProject({ project, files }) {
   try {
     bundleResult = await esbuild.build({
       stdin: {
-        contents: `import './${entryPath}';`,
-        resolveDir: '/',
+        contents: `import ${JSON.stringify(`pocketdb-entry:${entryPath}`)};`,
+        resolveDir: sourcePath || process.cwd(),
         sourcefile: '<pocketdb-entry>',
         loader: 'js',
       },
@@ -492,7 +750,16 @@ async function buildWebProject({ project, files }) {
       platform: 'browser',
       target: ['es2020'],
       ...jsxOptions(),
-      define: { 'process.env.NODE_ENV': '"development"' },
+      loader: ASSET_LOADERS,
+      define: {
+        'process.env.NODE_ENV': '"development"',
+        'process.env.PUBLIC_URL': '""',
+        'import.meta.env.MODE': '"development"',
+        'import.meta.env.DEV': 'true',
+        'import.meta.env.PROD': 'false',
+        'import.meta.env.SSR': 'false',
+        'import.meta.env.BASE_URL': '"/"',
+      },
       logLevel: 'silent',
       plugins: [virtualPlugin],
     });
@@ -568,8 +835,8 @@ async function buildWebProject({ project, files }) {
 
   /* 5) Assemble a self-contained preview ----------------------------- */
   const mountStart = Date.now();
-  const runtime = readReactUmd();
-  if (!runtime.react || !runtime.reactDom) {
+  const runtime = diskReact ? { react: '', reactDom: '' } : readReactUmd();
+  if (!diskReact && (!runtime.react || !runtime.reactDom)) {
     errors.push({ stage: 'mount', text: 'Bundled React runtime not found in node_modules.' });
     pushStep('mount', 'error', errors[0].text, 0, errors);
     return finish(false);
@@ -590,13 +857,13 @@ async function buildWebProject({ project, files }) {
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; media-src data: blob:;" />
 <title>${escapeHtml(project.name)} · PocketDB preview</title>
-<style>html,body,#root{min-height:100%;}body{margin:0;}${cssCode}</style>
+<style>html,body,[id="${mountId}"]{min-height:100%;}body{margin:0;}${cssCode}</style>
 </head>
 <body>
-<div id="root"></div>
+<div id="${mountId}"></div>
 <script>${safeScript(runtimeShim(meta))}</script>
-<script>${safeScript(runtime.react)}</script>
-<script>${safeScript(runtime.reactDom)}</script>
+${runtime.react ? `<script>${safeScript(runtime.react)}</script>` : ''}
+${runtime.reactDom ? `<script>${safeScript(runtime.reactDom)}</script>` : ''}
 <script>${safeScript(jsCode)}</script>
 </body>
 </html>`;
@@ -616,6 +883,8 @@ async function buildWebProject({ project, files }) {
       htmlBytes: Buffer.byteLength(html),
       modules: inputCount || 0,
       files: Object.keys(byPath).length,
+      runtime: diskReact ? 'project node_modules' : 'bundled React',
+      sourcePath: sourcePath || '',
     },
   });
 }

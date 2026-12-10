@@ -82,6 +82,9 @@ export function makeTree(paths) {
     const path = normalizeProjectPath(raw);
     if (!path) continue;
     const parts = path.split('/');
+    // Internal metadata (for example the generated `.pocketdb/entry.jsx`
+    // mount wrapper) is compiled but never shown as an explorer folder.
+    if (parts.slice(0, -1).some((part) => part.startsWith('.'))) continue;
     let node = root;
     for (let i = 0; i < parts.length - 1; i += 1) {
       if (!node.dirs.has(parts[i])) node.dirs.set(parts[i], { dirs: new Map(), files: [] });

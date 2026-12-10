@@ -18,6 +18,7 @@
 'use strict';
 
 const fs = require('fs');
+const path = require('path');
 const crypto = require('crypto');
 const { FileStorage, assertValidName } = require('./storage.cjs');
 const { objectId, isValidObjectId } = require('./objectId.cjs');
@@ -1188,7 +1189,16 @@ class PocketEngine {
   }
 
   /** Create a new web project with starter files. */
-  createWebProject(db, { name, description = '', template = 'blank', entryPoint = 'src/main.jsx', dataCollection = 'sample-data', allowWrites = false }) {
+  createWebProject(db, {
+    name,
+    description = '',
+    template = 'blank',
+    entryPoint = 'src/main.jsx',
+    dataCollection = 'sample-data',
+    allowWrites = false,
+    sourcePath = '',
+    mountId = 'root',
+  }) {
     assertValidName(db, 'database');
     if (typeof name !== 'string' || !name.trim() || name.length > 100) {
       throw new Error('Project name is required (max 100 chars).');
@@ -1203,9 +1213,13 @@ class PocketEngine {
       entryPoint,
       dataCollection,
       allowWrites: Boolean(allowWrites),
+      mountId: mountId || 'root',
       createdAt: now,
       updatedAt: now,
     };
+    // Only folder-imported projects carry a physical source path. It is used
+    // by the integrated terminal and by esbuild to resolve local packages.
+    if (sourcePath) project.sourcePath = path.resolve(sourcePath);
     const store = this.storage.readSidecar(db, this.webProjectsFile(db)) || { projects: [] };
     store.projects = store.projects || [];
     store.projects.push(project);
@@ -1227,6 +1241,36 @@ class PocketEngine {
     const existing = this.storage.readDocuments(db, this.webProjectsCollection(db));
     this.storage.writeDocuments(db, this.webProjectsCollection(db), [...existing, ...docs]);
     return { ...project, files: starter.map((f) => ({ path: f.path, content: f.content, type: f.type })) };
+  }
+
+  /**
+   * Replace every file in a project in a single NDJSON write. Used by JSON and
+   * folder imports, where creating starter files and then overwriting them one
+   * by one would be needlessly slow.
+   */
+  replaceWebProjectFiles(db, projectId, files) {
+    assertValidName(db, 'database');
+    const projects = this.listWebProjects(db);
+    if (!projects.some((project) => project.id === projectId)) {
+      throw new Error(`Project "${projectId}" not found.`);
+    }
+    const now = new Date().toISOString();
+    const docs = (files || []).map((file) => ({
+      _id: objectId(),
+      projectId,
+      path: file.path,
+      content: file.content || '',
+      type: file.type || this._guessFileType(file.path),
+      size: Buffer.byteLength(file.content || '', 'utf8'),
+      createdAt: now,
+      updatedAt: now,
+    }));
+    const kept = this.storage
+      .readDocuments(db, this.webProjectsCollection(db))
+      .filter((file) => file.projectId !== projectId);
+    this.storage.writeDocuments(db, this.webProjectsCollection(db), [...kept, ...docs]);
+    this.updateWebProject(db, projectId, {});
+    return docs;
   }
 
   /** Update project metadata. */
@@ -1270,6 +1314,8 @@ class PocketEngine {
       description: src.description,
       template: src.template,
       entryPoint: src.entryPoint,
+      mountId: src.mountId,
+      sourcePath: src.sourcePath || '',
     });
     // Replace the auto-generated starter files with the source project's files,
     // keeping every other project's files intact.

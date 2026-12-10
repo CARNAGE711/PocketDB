@@ -23,9 +23,11 @@ const { ConnectionsStore } = require('./db/connections.cjs');
 const { DatabaseMetaStore } = require('./db/meta.cjs');
 const { SavedQueriesStore } = require('./db/queries.cjs');
 const { buildWebProject } = require('./db/web-builder.cjs');
+const { scanReactProjectFolder } = require('./db/web-import.cjs');
 const { createPocketServer } = require('./db/server.cjs');
 const Snapshots = require('./db/snapshots.cjs');
 const { importDocuments, importFromMongo } = require('./db/import.cjs');
+const { createTerminalManager } = require('./terminal.cjs');
 const { setupUpdater } = require('./updater.cjs');
 
 /* ------------------------------------------------------------------ */
@@ -203,7 +205,14 @@ function registerIpc(defaultDataDir) {
     return engines.get(activeDataDir);
   };
 
-  /** method name -> handler(payload) */
+  const terminals = createTerminalManager({ defaultCwd: app.getPath('home') });
+  app.once('before-quit', () => terminals.shutdownAll());
+
+  /** Replace a freshly created project's starter files with an imported set. */
+  const replaceWebProjectFiles = (db, projectId, files) =>
+    getEngine().replaceWebProjectFiles(db, projectId, files);
+
+  /** method name -> handler(payload, event) */
   const handlers = {
     /* -- connections ------------------------------------------------ */
     'connections.defaults': () => ({ defaultUri: toPocketUri(defaultDataDir) }),
@@ -242,10 +251,10 @@ function registerIpc(defaultDataDir) {
     }),
 
     /* -- native shell helpers --------------------------------------- */
-    'app.pickDirectory': async () => {
+    'app.pickDirectory': async ({ title, allowCreate = true } = {}) => {
       const res = await dialog.showOpenDialog({
-        title: 'Choose PocketDB data directory',
-        properties: ['openDirectory', 'createDirectory'],
+        title: title || 'Choose PocketDB data directory',
+        properties: allowCreate ? ['openDirectory', 'createDirectory'] : ['openDirectory'],
       });
       return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0];
     },
@@ -362,8 +371,17 @@ function registerIpc(defaultDataDir) {
     /* -- projects ----------------------------------------------------- */
     'web.projects.list': ({ db }) => getEngine().listWebProjects(db),
     'web.projects.get': ({ db, id }) => getEngine().getWebProject(db, id),
-    'web.projects.create': ({ db, name, description, template, entryPoint, dataCollection, allowWrites }) =>
-      getEngine().createWebProject(db, { name, description, template, entryPoint, dataCollection, allowWrites }),
+    'web.projects.create': ({ db, name, description, template, entryPoint, dataCollection, allowWrites, sourcePath, mountId }) =>
+      getEngine().createWebProject(db, {
+        name,
+        description,
+        template,
+        entryPoint,
+        dataCollection,
+        allowWrites,
+        sourcePath,
+        mountId,
+      }),
     'web.projects.update': ({ db, id, patch }) => getEngine().updateWebProject(db, id, patch),
     'web.projects.delete': ({ db, id }) => getEngine().deleteWebProject(db, id),
     'web.projects.duplicate': ({ db, id, name }) =>
@@ -446,6 +464,7 @@ function registerIpc(defaultDataDir) {
           template: project.template,
           dataCollection: project.dataCollection || 'sample-data',
           allowWrites: Boolean(project.allowWrites),
+          mountId: project.mountId || 'root',
         },
         files: project.files.map((f) => ({ path: f.path, content: f.content, type: f.type })),
         exportedAt: new Date().toISOString(),
@@ -460,25 +479,52 @@ function registerIpc(defaultDataDir) {
         entryPoint: project.entryPoint || 'src/main.jsx',
         dataCollection: project.dataCollection || 'sample-data',
         allowWrites: Boolean(project.allowWrites),
+        mountId: project.mountId || 'root',
       });
-      const now = new Date().toISOString();
-      const docs = (project.files || []).map((f) => ({
-        _id: objectId(),
-        projectId: created.id,
-        path: f.path,
-        content: f.content || '',
-        type: f.type || 'text',
-        size: Buffer.byteLength(f.content || '', 'utf8'),
-        createdAt: now,
-        updatedAt: now,
-      }));
-      const store = getEngine();
-      const all = store.storage
-        .readDocuments(db, store.webProjectsCollection(db))
-        .filter((f) => f.projectId !== created.id);
-      store.storage.writeDocuments(db, store.webProjectsCollection(db), [...all, ...docs]);
+      replaceWebProjectFiles(db, created.id, project.files || []);
       const imported = getEngine().getWebProject(db, created.id);
       return imported || created;
+    },
+
+    /* Open an existing React project folder into PocketDB. The original path
+     * is remembered so the terminal runs npm scripts there and esbuild can
+     * resolve the project's local node_modules without any network access. */
+    'web.project.importFolder': async ({ db, path: folderPath } = {}) => {
+      let selected = folderPath ? String(folderPath) : '';
+      if (!selected) {
+        const res = await dialog.showOpenDialog({
+          title: 'Open a React project folder',
+          properties: ['openDirectory'],
+        });
+        if (res.canceled || res.filePaths.length === 0) return { canceled: true };
+        selected = res.filePaths[0];
+      }
+
+      const scan = scanReactProjectFolder(selected);
+      const created = getEngine().createWebProject(db, {
+        name: scan.name,
+        description: scan.description,
+        template: 'imported',
+        entryPoint: scan.entryPoint,
+        dataCollection: 'sample-data',
+        allowWrites: false,
+        sourcePath: scan.sourcePath,
+        mountId: scan.mountId,
+      });
+      replaceWebProjectFiles(db, created.id, scan.files);
+      const project = getEngine().getWebProject(db, created.id) || created;
+      pushActivity({
+        op: 'import',
+        db,
+        detail: `React folder "${scan.name}" — ${scan.stats.files} file(s)`,
+      });
+      return {
+        canceled: false,
+        project,
+        stats: scan.stats,
+        warnings: scan.warnings,
+        reactMajor: scan.reactMajor,
+      };
     },
 
     /* Native file dialogs: export/import a web project as JSON. */
@@ -532,23 +578,9 @@ function registerIpc(defaultDataDir) {
         entryPoint: project.entryPoint || 'src/main.jsx',
         dataCollection: project.dataCollection || 'sample-data',
         allowWrites: Boolean(project.allowWrites),
+        mountId: project.mountId || 'root',
       });
-      const now = new Date().toISOString();
-      const docs = (parsed.files || project.files || []).map((f) => ({
-        _id: objectId(),
-        projectId: created.id,
-        path: f.path,
-        content: f.content || '',
-        type: f.type || 'text',
-        size: Buffer.byteLength(f.content || '', 'utf8'),
-        createdAt: now,
-        updatedAt: now,
-      }));
-      const store = getEngine();
-      const all = store.storage
-        .readDocuments(db, store.webProjectsCollection(db))
-        .filter((f) => f.projectId !== created.id);
-      store.storage.writeDocuments(db, store.webProjectsCollection(db), [...all, ...docs]);
+      replaceWebProjectFiles(db, created.id, parsed.files || project.files || []);
       return { canceled: false, project: getEngine().getWebProject(db, created.id) || created };
     },
 
@@ -752,6 +784,16 @@ function registerIpc(defaultDataDir) {
       return result;
     },
 
+    /* -- integrated terminal (main-process shell runner) ---------------- */
+    'terminal.create': ({ cwd }, event) =>
+      terminals.create({ cwd, sender: event.sender }),
+    'terminal.run': ({ id, command }) => terminals.run({ id, command }),
+    'terminal.input': ({ id, data }) => terminals.input({ id, data }),
+    'terminal.stop': ({ id }) => terminals.stop({ id }),
+    'terminal.setCwd': ({ id, cwd }) => terminals.setCwd(id, cwd),
+    'terminal.clear': ({ id }) => terminals.clear(id),
+    'terminal.dispose': ({ id }) => terminals.dispose({ id }),
+
     /* -- app + auto-update ------------------------------------------------ */
     'app.version': () => app.getVersion(),
 
@@ -779,7 +821,7 @@ function registerIpc(defaultDataDir) {
     },
   };
 
-  ipcMain.handle('pocketdb:call', async (_event, { method, payload }) => {
+  ipcMain.handle('pocketdb:call', async (event, { method, payload }) => {
     const handler = handlers[method];
     if (!handler) {
       return { ok: false, error: `Unknown engine method: "${method}"` };
@@ -791,7 +833,7 @@ function registerIpc(defaultDataDir) {
         if (payload.db !== undefined) assertValidName(payload.db, 'database');
         if (payload.coll !== undefined) assertValidName(payload.coll, 'collection');
       }
-      const data = await handler(payload || {});
+      const data = await handler(payload || {}, event);
       return { ok: true, data };
     } catch (err) {
       return { ok: false, error: err.message || String(err) };

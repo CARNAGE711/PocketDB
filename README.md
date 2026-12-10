@@ -15,7 +15,7 @@ engine built with Node.js.
 | **Storage engine** | Filesystem hierarchy: database folder → NDJSON collection files, atomic writes, auto ObjectId |
 | **Query engine** | Dot-notation selectors with `$eq $ne $gt $gte $lt $lte $in $nin $regex $exists` + `$and/$or/$not` + token-based full-text `$text` |
 | **Studio UI** | Hub-and-surface console: top command bar with history-aware back, database/collection switchers (filter box, ★ pinned & recent collections, live count chips, database stats chip, labeled data-tools cluster), **persistent collection tabs**, per-database dashboard (stat tiles + collection cards), grid ↔ ledger ↔ JSON-tree explorer, bottom filter console (JSON editor **+ visual Builder**), insert/edit dialogs |
-| **Web Studio** | Built-in offline React IDE (Alt+8): PocketDB-backed projects, virtual file tree, Monaco tabs with diagnostics, esbuild bundling, sandboxed live preview, `window.pocketdb` read/write bridge, console / job-log / problems / DB-data drawer — no CDN or npm |
+| **Web Studio** | Built-in offline React IDE (Alt+8): PocketDB-backed projects, **open an existing React folder from disk**, Monaco tabs with diagnostics, esbuild bundling (local `node_modules`, tsconfig aliases, CSS/SVG/public assets), sandboxed live preview, `window.pocketdb` read/write bridge, console / job-log / problems / DB-data drawer, and an **integrated terminal** for `npm run dev` and other local commands - no CDN or cloud |
 | **Pagination** | Collection reads are paged (25 / 50 / 100 / 250 per page) with a live `matched` count — no giant dumps |
 | **Saved queries** | Name and persist per-collection filters; reload them from the console's Saved menu or the Ctrl+K palette |
 | **Export** | One-click collection export to JSON or CSV (dotted-path columns), via save dialog |
@@ -60,6 +60,7 @@ pocketdb/
 │   ├── preload.cjs              # contextBridge: call() + onEngineChanged()/onUpdateStatus() push events
 │   ├── ipc.cjs                  # whitelisted engine registry, live-sync watcher, server mode, snapshots, imports, updater, activity feed, schedules
 │   ├── mcp-server.cjs           # standalone stdio MCP server (16 tools) for AI clients
+│   ├── terminal.cjs             # dependency-free integrated shell runner (streaming, built-ins, process-tree stop)
 │   ├── updater.cjs              # electron-updater wiring (feed via POCKETDB_UPDATE_URL)
 │   └── db/
 │       ├── engine.cjs           # PocketEngine: CRUD, namespaces, aggregation, files, indexes, schema, history, views, trash, explain, analyzer, watch
@@ -68,6 +69,8 @@ pocketdb/
 │       ├── server.cjs           # HTTP bridge (REST over the engine, token auth, SSE change feed)
 │       ├── snapshots.cjs        # database folder backups + atomic restore
 │       ├── import.cjs           # JSON/NDJSON/CSV parsing + MongoDB mirroring (mongodb driver)
+│       ├── web-import.cjs       # React folder scanner: entry/mount detection, safe file import, wrapper generation
+│       ├── web-builder.cjs      # offline esbuild pipeline: aliases, local node_modules, CSS/SVG/public assets, preview HTML
 │       ├── queries.cjs          # saved per-collection filters store
 │       ├── uri.cjs              # pocketdb:// connection-string parsing
 │       ├── connections.cjs      # saved connections store (shared with VS Code)
@@ -77,6 +80,8 @@ pocketdb/
 │   ├── pocketdb-shell.cjs       # interactive REPL over the engine: node scripts/pocketdb-shell.cjs
 │   ├── feature-test.cjs         # engine test for unique/compound indexes, views, trash, explain, analyzer
 │   ├── mcp-test.cjs             # MCP stdio protocol smoke test
+│   ├── web-import-test.cjs      # React folder import + local node_modules/alias/asset bundling
+│   ├── terminal-test.cjs        # integrated terminal streaming, built-ins and process-tree stop
 │   └── ui-smoke.cjs             # CDP-driven renderer smoke test of the studio surfaces
 ├── vscode-extension/            # ===== PocketDB for VS Code =====
 │   ├── package.json             # tree view, commands, menus, settings
@@ -120,7 +125,7 @@ pocketdb/
         ├── DocumentDialogs.jsx  # insert / edit ($set / $unset) dialogs
         ├── NewDatabaseDialog.jsx# create-database sheet (name/color/favorite/seed)
         ├── WebStudio.jsx       # offline React IDE shell: header, panes, resizing, dialogs
-        ├── webstudio/          # studio modules: hook, explorer, editor, preview, output, palette
+        ├── webstudio/          # studio modules: hooks, explorer, editor, preview, output drawer, terminal, palette
         ├── MonacoJsonEditor.jsx # shared Monaco wrapper
         └── ui.jsx               # Button, Modal, PromptDialog, ConfirmDialog, Banner, Kbd, Switch, Segmented
 ```
@@ -158,6 +163,37 @@ npm start
 # package native installers (NSIS / DMG / AppImage via electron-builder)
 npm run package
 ```
+
+## Web Studio & integrated terminal
+
+Open the studio with **Alt+8**. Create a starter project, import a project JSON,
+or choose **Open React folder** on the welcome pane, the header menu, the
+command palette, or the project manager.
+
+Opening a React folder from disk:
+
+- copies its source/config files into the active PocketDB database (the folder
+  is remembered as the project's `sourcePath`);
+- skips `node_modules`, build output, VCS metadata, lockfiles and `.env*` files;
+  binary assets stay on disk and are loaded by the offline bundler;
+- detects the entry point from `package.json` or `index.html`, understands
+  `@/`/`~/` and `tsconfig`/`jsconfig` path aliases, CRA-style JSX in `.js`
+  files, and project-local `node_modules/react`;
+- generates a mount wrapper when the folder only exports a component.
+
+The **Terminal** tab in the output drawer runs commands in the imported
+project's folder (or the data directory for a virtual project):
+
+```bash
+npm run dev
+npm test
+git status
+```
+
+It is a dependency-free, line-oriented runner, not a full PTY: `cd`, `pwd`,
+`clear`, and `exit` are built in, **Stop** terminates the whole process tree,
+and `Ctrl+C` (while a command is running) or `Ctrl+L` (clear) work from the
+prompt. All execution stays on the local machine.
 
 ## Connecting (Launchpad)
 

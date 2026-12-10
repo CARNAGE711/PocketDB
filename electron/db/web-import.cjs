@@ -1,0 +1,392 @@
+/**
+ * PocketDB Web Studio — React project folder import.
+ *
+ * The native folder picker hands us a directory; this module turns it into a
+ * virtual PocketDB project. It is deliberately conservative:
+ *
+ *  - source, style and config files are imported as text;
+ *  - node_modules, build output, VCS metadata and secrets are never copied;
+ *  - binary assets stay on disk and are resolved by the offline bundler when
+ *    the project is built (the original folder is remembered as `sourcePath`);
+ *  - limits keep a stray folder (e.g. the user's whole home directory) from
+ *    stalling the renderer.
+ *
+ * The module has no Electron dependency so it can be unit tested directly.
+ */
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+
+const MAX_FILES = 3000;
+const MAX_FILE_BYTES = 512 * 1024;
+const MAX_TOTAL_BYTES = 24 * 1024 * 1024;
+
+const IGNORE_DIRS = new Set([
+  'node_modules', '.git', '.hg', '.svn', 'dist', 'build', 'out', 'coverage',
+  '.next', '.nuxt', '.output', '.svelte-kit', '.cache', '.vite', '.turbo',
+  '.vercel', '.netlify', '.idea', '.vscode', '.gradle', '.parcel-cache',
+]);
+
+const TEXT_EXTENSIONS = new Set([
+  '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.json', '.css', '.html',
+  '.htm', '.svg', '.md', '.txt', '.yml', '.yaml',
+]);
+
+const SKIP_FILES = new Set([
+  'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lockb',
+  'npm-shrinkwrap.json', '.ds_store', 'thumbs.db',
+]);
+
+const ENTRY_CANDIDATES = [
+  'src/main.tsx', 'src/main.jsx', 'src/main.ts', 'src/main.js',
+  'src/index.tsx', 'src/index.jsx', 'src/index.ts', 'src/index.js',
+  'src/App.tsx', 'src/App.jsx', 'src/App.ts', 'src/App.js',
+  'main.tsx', 'main.jsx', 'main.ts', 'main.js',
+  'index.tsx', 'index.jsx', 'index.ts', 'index.js',
+  'App.tsx', 'App.jsx', 'App.ts', 'App.js',
+];
+
+const TYPE_BY_EXT = {
+  '.js': 'js', '.mjs': 'js', '.cjs': 'js', '.jsx': 'jsx',
+  '.ts': 'ts', '.tsx': 'tsx', '.css': 'css', '.html': 'html', '.htm': 'html',
+  '.json': 'json', '.md': 'md', '.svg': 'svg', '.txt': 'text',
+  '.yml': 'yaml', '.yaml': 'yaml',
+};
+
+const MOUNT_RE = /\b(?:createRoot|hydrateRoot)\s*\(|\bReactDOM\s*\.\s*(?:render|hydrate)\s*\(/;
+
+function cleanRelative(value) {
+  const raw = String(value || '').replace(/\\/g, '/').replace(/[?#].*$/, '');
+  const parts = [];
+  for (const part of raw.split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      parts.pop();
+      continue;
+    }
+    parts.push(part);
+  }
+  return parts.join('/');
+}
+
+function fileType(filePath) {
+  return TYPE_BY_EXT[path.posix.extname(filePath).toLowerCase()] || 'text';
+}
+
+function readPackageJson(folderPath) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(folderPath, 'package.json'), 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function semverMajor(value) {
+  const match = String(value || '').match(/(\d+)(?:\.\d+)?/);
+  return match ? Number(match[1]) : null;
+}
+
+function detectReactMajor(sourcePath, pkg) {
+  const declared =
+    (pkg && pkg.dependencies && pkg.dependencies.react) ||
+    (pkg && pkg.devDependencies && pkg.devDependencies.react);
+  const fromPackage = semverMajor(declared);
+  if (fromPackage) return fromPackage;
+
+  try {
+    const installed = JSON.parse(
+      fs.readFileSync(path.join(sourcePath, 'node_modules', 'react', 'package.json'), 'utf8')
+    );
+    return semverMajor(installed.version) || 18;
+  } catch {
+    return 18;
+  }
+}
+
+/** Pull an entry from the Vite/CRA index.html if package.json is silent. */
+function entryFromIndexHtml(html) {
+  const scripts = [];
+  const re = /<script\b([^>]*)>/gi;
+  let match;
+  while ((match = re.exec(html))) {
+    const attrs = match[1] || '';
+    const src = /\bsrc\s*=\s*["']([^"']+)["']/i.exec(attrs);
+    if (!src) continue;
+    const isModule = /\btype\s*=\s*["']module["']/i.test(attrs);
+    scripts.push({ src: cleanRelative(src[1]), module: isModule });
+  }
+  scripts.sort((a, b) => Number(b.module) - Number(a.module));
+  return scripts.map((item) => item.src);
+}
+
+function detectEntry(files, pkg) {
+  const byPath = new Map(files.map((file) => [file.path, file]));
+  const indexHtml = byPath.get('index.html');
+  const htmlEntries = indexHtml ? entryFromIndexHtml(indexHtml.content) : [];
+  const packageEntries = pkg
+    ? [pkg.source, pkg.module, pkg.main].map(cleanRelative).filter(Boolean)
+    : [];
+
+  const ordered = [];
+  const add = (value) => {
+    const clean = cleanRelative(value);
+    if (clean && !ordered.includes(clean)) ordered.push(clean);
+  };
+  htmlEntries.forEach(add);
+  packageEntries.forEach(add);
+  ENTRY_CANDIDATES.forEach(add);
+
+  const existing = ordered.filter((candidate) => byPath.has(candidate));
+  const mounting = existing.find((candidate) => MOUNT_RE.test(byPath.get(candidate).content || ''));
+  if (mounting) return { entryPath: mounting, needsWrapper: false };
+
+  const first = existing[0];
+  if (first) return { entryPath: first, needsWrapper: true };
+
+  // A project may keep the component somewhere non-standard but still have an
+  // index.html pointing at a module that was skipped. Give a precise error.
+  return null;
+}
+
+function detectMountId(entrySource, indexHtml) {
+  const fromEntry = String(entrySource || '').match(
+    /getElementById\s*\(\s*['"]([^'"]+)['"]/
+  );
+  if (fromEntry) return fromEntry[1];
+
+  const ids = [];
+  const re = /\bid\s*=\s*["']([^"']+)["']/gi;
+  let match;
+  while ((match = re.exec(String(indexHtml || '')))) ids.push(match[1]);
+  const friendly = ids.find((id) => ['root', 'app', 'main'].includes(id.toLowerCase()));
+  return friendly || ids[0] || 'root';
+}
+
+function wrapperFor(entryPath, mountId, reactMajor) {
+  const importPath = `../${cleanRelative(entryPath)}`;
+  const mount = JSON.stringify(mountId || 'root');
+  const appResolution = `const App = Entry.default || Entry.App || (() => null);`;
+  if (Number(reactMajor) < 18) {
+    return `import React from 'react';
+import ReactDOM from 'react-dom';
+import * as Entry from '${importPath}';
+${appResolution}
+ReactDOM.render(<App />, document.getElementById(${mount}));
+`;
+  }
+  return `import React from 'react';
+import { createRoot } from 'react-dom/client';
+import * as Entry from '${importPath}';
+${appResolution}
+const root = document.getElementById(${mount});
+if (root) createRoot(root).render(<React.StrictMode><App /></React.StrictMode>);
+`;
+}
+
+function shouldSkipFile(name) {
+  const lower = name.toLowerCase();
+  if (SKIP_FILES.has(lower)) return true;
+  if (lower.startsWith('.env')) return true;
+  if (/\.(?:map|log)$/i.test(lower)) return true;
+  return false;
+}
+
+function walkFiles(root) {
+  const files = [];
+  const warnings = [];
+  let bytes = 0;
+  let skipped = 0;
+  let directories = 0;
+  let truncated = false;
+
+  const stack = [root];
+  while (stack.length) {
+    if (files.length >= MAX_FILES) {
+      truncated = true;
+      break;
+    }
+    const dir = stack.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (err) {
+      warnings.push(`Could not read ${path.relative(root, dir) || '.'}: ${err.message}`);
+      continue;
+    }
+
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const dirent of entries) {
+      if (files.length >= MAX_FILES) {
+        truncated = true;
+        break;
+      }
+      const absolute = path.join(dir, dirent.name);
+      const relative = cleanRelative(path.relative(root, absolute));
+
+      if (dirent.isSymbolicLink()) {
+        skipped += 1;
+        continue;
+      }
+      if (dirent.isDirectory()) {
+        if (dirent.name.startsWith('.') || IGNORE_DIRS.has(dirent.name.toLowerCase())) {
+          continue;
+        }
+        directories += 1;
+        stack.push(absolute);
+        continue;
+      }
+      if (!dirent.isFile()) continue;
+      if (shouldSkipFile(dirent.name)) {
+        skipped += 1;
+        continue;
+      }
+
+      const ext = path.extname(dirent.name).toLowerCase();
+      if (!TEXT_EXTENSIONS.has(ext)) {
+        skipped += 1;
+        continue;
+      }
+
+      let stat;
+      try {
+        stat = fs.statSync(absolute);
+      } catch {
+        skipped += 1;
+        continue;
+      }
+      if (stat.size > MAX_FILE_BYTES) {
+        warnings.push(`${relative} is larger than ${Math.round(MAX_FILE_BYTES / 1024)} KB and was skipped.`);
+        skipped += 1;
+        continue;
+      }
+      if (bytes + stat.size > MAX_TOTAL_BYTES) {
+        warnings.push(`Import stopped at ${Math.round(MAX_TOTAL_BYTES / (1024 * 1024))} MB.`);
+        truncated = true;
+        break;
+      }
+
+      let buffer;
+      try {
+        buffer = fs.readFileSync(absolute);
+      } catch {
+        skipped += 1;
+        continue;
+      }
+      if (buffer.includes(0)) {
+        // Null byte in the first chunk is the cheap, reliable binary signal.
+        skipped += 1;
+        continue;
+      }
+      const content = buffer.toString('utf8').replace(/^\uFEFF/, '');
+      files.push({ path: relative, content, type: fileType(relative) });
+      bytes += buffer.length;
+    }
+  }
+
+  if (truncated) {
+    warnings.push(`Only the first ${MAX_FILES} files (up to ${Math.round(MAX_TOTAL_BYTES / (1024 * 1024))} MB) were imported.`);
+  }
+
+  return { files, warnings, skipped, directories, bytes, truncated };
+}
+
+function projectName(pkg, root) {
+  const candidate = String((pkg && pkg.name) || path.basename(root) || 'react-app')
+    .replace(/[\\/:*?"<>|]/g, '-')
+    .trim()
+    .slice(0, 100);
+  return candidate || 'react-app';
+}
+
+/**
+ * Scan a React project folder and prepare it for storage in PocketDB.
+ *
+ * @param {string} folderPath absolute folder selected by the user
+ * @returns {{
+ *   name: string, description: string, entryPoint: string, mountId: string,
+ *   sourcePath: string, reactMajor: number,
+ *   files: Array<{path:string, content:string, type:string}>,
+ *   stats: {files:number, bytes:number, skipped:number, directories:number},
+ *   warnings: string[]
+ * }}
+ */
+function scanReactProjectFolder(folderPath) {
+  const root = path.resolve(String(folderPath || ''));
+  let stat;
+  try {
+    stat = fs.statSync(root);
+  } catch {
+    throw new Error('That folder could not be opened.');
+  }
+  if (!stat.isDirectory()) throw new Error('Choose a project folder, not a file.');
+
+  const pkg = readPackageJson(root);
+  if (!pkg) {
+    // It is still possible to import a bare source folder; package.json is
+    // optional. Keep going so folders copied from a template work too.
+  }
+
+  const walked = walkFiles(root);
+  if (!walked.files.length) {
+    throw new Error('No React source files were found in that folder.');
+  }
+
+  const byPath = new Map(walked.files.map((file) => [file.path, file]));
+  const entry = detectEntry(walked.files, pkg);
+  if (!entry) {
+    throw new Error(
+      'No React entry point was found. Looked for src/main.*, src/index.*, src/App.* and index.html scripts.'
+    );
+  }
+
+  const entryFile = byPath.get(entry.entryPath);
+  const indexHtml = byPath.get('index.html');
+  const mountId = detectMountId(entryFile.content, indexHtml && indexHtml.content);
+  const reactMajor = detectReactMajor(root, pkg);
+
+  let entryPoint = entry.entryPath;
+  const warnings = [...walked.warnings];
+  if (entry.needsWrapper) {
+    let wrapperPath = '.pocketdb/entry.jsx';
+    if (byPath.has(wrapperPath)) wrapperPath = '.pocketdb/pocketdb-entry.jsx';
+    walked.files.push({
+      path: wrapperPath,
+      content: wrapperFor(entry.entryPath, mountId, reactMajor),
+      type: 'jsx',
+    });
+    entryPoint = wrapperPath;
+    warnings.push(
+      `Generated a React mount wrapper because ${entry.entryPath} does not mount the app itself.`
+    );
+  }
+
+  return {
+    name: projectName(pkg, root),
+    description: (pkg && pkg.description) || `Imported from ${root}`,
+    entryPoint,
+    mountId,
+    sourcePath: root,
+    reactMajor,
+    files: walked.files,
+    stats: {
+      files: walked.files.length,
+      bytes: walked.bytes,
+      skipped: walked.skipped,
+      directories: walked.directories,
+    },
+    warnings,
+  };
+}
+
+module.exports = {
+  scanReactProjectFolder,
+  cleanRelative,
+  detectEntry,
+  detectMountId,
+  wrapperFor,
+  MAX_FILES,
+  MAX_FILE_BYTES,
+  MAX_TOTAL_BYTES,
+};

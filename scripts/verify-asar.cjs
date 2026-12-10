@@ -11,6 +11,8 @@ console.log('dist bundle :', m2.join(', '));
 console.log('bundle MATCH:', [...new Set(m1)].join() === [...new Set(m2)].join());
 console.log('CSP shipped :', asar.includes("default-src 'self'"));
 console.log('passphrase fix in asar:', asar.includes('always re-open with it'));
+console.log('folder import in asar:', asar.includes('web.project.importFolder'));
+console.log('terminal in asar   :', asar.includes('createTerminalManager') && asar.includes('terminal:event'));
 
 const exe = 'release/PocketDB Setup 1.3.0.exe';
 const st = fs.statSync(exe);

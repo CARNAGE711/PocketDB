@@ -206,6 +206,7 @@ function ManageProjectsDialog({
   onCancel,
   onNewProject,
   onImportProject,
+  onImportFolder,
   onOpenProject,
   onDuplicateProject,
   onExportProject,
@@ -214,13 +215,16 @@ function ManageProjectsDialog({
   return (
     <StudioModal
       title="Projects"
-      subtitle="Every project is stored inside the active PocketDB database."
+      subtitle="Stored inside the active PocketDB database. Imported folders keep their source path for builds and the terminal."
       onClose={onCancel}
       width="max-w-2xl"
       footer={
         <>
           <StudioButton variant="ghost" onClick={onImportProject}>
-            <Upload size={12} /> Import
+            <Upload size={12} /> Import JSON
+          </StudioButton>
+          <StudioButton variant="subtle" onClick={onImportFolder}>
+            <FolderOpen size={12} /> Open React folder
           </StudioButton>
           <StudioButton variant="primary" onClick={onNewProject}>
             <Plus size={13} /> New project
@@ -233,7 +237,7 @@ function ManageProjectsDialog({
           <FolderPlus size={20} className="mx-auto mb-2 text-studio-faint" />
           <p className="text-[12px] text-studio-text">No projects yet</p>
           <p className="mt-1 text-[10.5px] text-studio-faint">
-            Create a starter project or import a project JSON file.
+            Create a starter project, open a React folder from disk, or import a project JSON file.
           </p>
         </div>
       ) : (
@@ -254,6 +258,7 @@ function ManageProjectsDialog({
                   type="button"
                   onClick={() => onOpenProject(item.id)}
                   className="min-w-0 flex-1 text-left"
+                  title={item.sourcePath || undefined}
                 >
                   <span className="flex items-center gap-1.5">
                     <span className="truncate text-[12px] text-slate-100">{item.name}</span>
@@ -262,10 +267,17 @@ function ManageProjectsDialog({
                         open
                       </span>
                     )}
+                    {item.sourcePath && (
+                      <span className="shrink-0 rounded bg-sky-500/10 px-1 py-px text-[9px] text-sky-300/90">
+                        folder
+                      </span>
+                    )}
                   </span>
                   <span className="mt-0.5 block truncate text-[10px] text-studio-faint">
-                    {item.template || 'blank'} · {item.dataCollection || 'sample-data'} ·{' '}
-                    {item.updatedAt ? new Date(item.updatedAt).toLocaleDateString() : '—'}
+                    {item.sourcePath
+                      ? item.sourcePath
+                      : `${item.template || 'blank'} · ${item.dataCollection || 'sample-data'}`}{' '}
+                    · {item.updatedAt ? new Date(item.updatedAt).toLocaleDateString() : '—'}
                   </span>
                 </button>
 
@@ -358,6 +370,7 @@ export default function StudioDialogs({
   onNewProject,
   onOpenProject,
   onImportProject,
+  onImportFolder,
   onExportProject,
   onRequestDuplicateProject,
   onDuplicateProject,
@@ -407,6 +420,10 @@ export default function StudioDialogs({
           onImportProject={() => {
             onCancelDialog();
             onImportProject();
+          }}
+          onImportFolder={() => {
+            onCancelDialog();
+            onImportFolder();
           }}
           onOpenProject={(id) => {
             onCancelDialog();

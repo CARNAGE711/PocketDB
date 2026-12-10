@@ -6,7 +6,7 @@
 import {
   ArrowLeft, Boxes, ChevronRight, Code2, Columns2, Command, Download, Eye,
   FolderOpen, LayoutTemplate, Loader2, MoreHorizontal, PanelLeftClose, PanelLeftOpen,
-  Play, Search, Settings, Upload,
+  Play, Search, Settings, Terminal, Upload,
 } from 'lucide-react';
 import { formatMs } from './helpers.js';
 import {
@@ -34,7 +34,9 @@ export default function StudioHeader({
   onOpenFiles,
   onOpenProjects,
   onOpenSettings,
+  onOpenTerminal,
   onImport,
+  onImportFolder,
   onExport,
   onOpenJobLog,
   onClose,
@@ -148,6 +150,10 @@ export default function StudioHeader({
         <Kbd className="ml-0.5 hidden border-black/10 bg-black/10 text-black/50 xl:inline-flex">Ctrl+↵</Kbd>
       </StudioButton>
 
+      <StudioButton variant="subtle" onClick={onOpenTerminal} title="Integrated terminal" aria-label="Open integrated terminal" className="h-8 px-2">
+        <Terminal size={13} />
+      </StudioButton>
+
       <StudioButton variant="subtle" onClick={onOpenPalette} title="Command palette (Ctrl+K)" className="h-8 px-2">
         <Command size={12} />
         <span className="font-mono text-[10px] text-studio-muted">⌘K</span>
@@ -185,6 +191,14 @@ export default function StudioHeader({
             )}
             <div className="my-1 border-t border-studio-line" />
             <MenuItem
+              icon={Terminal}
+              label="Integrated terminal"
+              onClick={() => {
+                close();
+                onOpenTerminal();
+              }}
+            />
+            <MenuItem
               icon={FolderOpen}
               label="Projects"
               onClick={() => {
@@ -193,8 +207,16 @@ export default function StudioHeader({
               }}
             />
             <MenuItem
+              icon={FolderOpen}
+              label="Open React folder"
+              onClick={() => {
+                close();
+                onImportFolder();
+              }}
+            />
+            <MenuItem
               icon={Upload}
-              label="Import project"
+              label="Import project JSON"
               onClick={() => {
                 close();
                 onImport();

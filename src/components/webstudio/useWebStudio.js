@@ -57,7 +57,8 @@ export default function useWebStudio({ db, dataDir = '', onClose }) {
   const [viewMode, setViewMode] = useState('split'); // split | code | preview
   const [explorerOpen, setExplorerOpen] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(true);
-  const [drawerTab, setDrawerTab] = useState('console'); // console | problems | log | data
+  const [drawerTab, setDrawerTab] = useState('console'); // console | problems | log | data | terminal
+  const [drawerHeight, setDrawerHeight] = useState(168);
   const [previewPct, setPreviewPct] = useState(44);
   const [device, setDevice] = useState('desktop');
   const [autoRun, setAutoRun] = useState(true);
@@ -552,6 +553,21 @@ export default function useWebStudio({ db, dataDir = '', onClose }) {
     }
   }, [db, loadProjects, openProject, showToast]);
 
+  /** Open an existing React project from disk (native folder picker). */
+  const importProjectFolder = useCallback(async () => {
+    try {
+      const res = await api.webProjectImportFolder(db);
+      if (res.canceled) return;
+      await loadProjects();
+      await openProject(res.project.id, { silent: true });
+      const count = res.stats?.files ?? res.project.files?.length ?? 0;
+      const warning = res.warnings && res.warnings.length ? ` · ${res.warnings[0]}` : '';
+      showToast(`Opened React folder "${res.project.name}" — ${count} file(s)${warning}`);
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }, [db, loadProjects, openProject, showToast]);
+
   /* ---------------------------- data binding ----------------------- */
   const updateBinding = useCallback(
     async (patch) => {
@@ -774,6 +790,7 @@ export default function useWebStudio({ db, dataDir = '', onClose }) {
     autoRun,
     drawerOpen,
     drawerTab,
+    drawerHeight,
     dbRows,
     dbTotal,
     dbLoading,
@@ -797,6 +814,7 @@ export default function useWebStudio({ db, dataDir = '', onClose }) {
     setExplorerOpen,
     setDrawerOpen,
     setDrawerTab,
+    setDrawerHeight,
     setPreviewPct,
     setDevice,
     setMinimap,
@@ -838,6 +856,7 @@ export default function useWebStudio({ db, dataDir = '', onClose }) {
     deleteProject,
     exportProject,
     importProject,
+    importProjectFolder,
     requestClose,
   };
 }

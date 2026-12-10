@@ -1,21 +1,23 @@
 /**
  * OutputDrawer — the compact bottom console for the preview column.
- * Tabs: Console · Problems · Job Log · DB Data. Default height is intentionally
- * small so the preview keeps the visual focus.
+ * Tabs: Console · Problems · Job Log · DB Data · Terminal. The drawer is
+ * resizable and defaults to a small height so the preview keeps focus.
  */
 import { useState } from 'react';
 import {
   AlertCircle, CheckCircle2, ChevronDown, ChevronRight, ChevronUp, Copy, Database,
-  ListChecks, Loader2, RefreshCw, SquareTerminal, Trash2,
+  ListChecks, Loader2, RefreshCw, SquareTerminal, Terminal, Trash2,
 } from 'lucide-react';
 import { baseName, clockOf, copyText, formatMs } from './helpers.js';
-import { CountBadge, IconButton, cx } from './primitives.jsx';
+import { CountBadge, Dot, IconButton, cx } from './primitives.jsx';
+import TerminalView from './TerminalView.jsx';
 
 const TABS = [
   { id: 'console', label: 'Console', icon: SquareTerminal },
   { id: 'problems', label: 'Problems', icon: AlertCircle },
   { id: 'log', label: 'Job Log', icon: ListChecks },
   { id: 'data', label: 'DB Data', icon: Database },
+  { id: 'terminal', label: 'Terminal', icon: Terminal },
 ];
 
 const LEVEL_STYLES = {
@@ -187,6 +189,9 @@ export default function OutputDrawer({
   dbTotal,
   dbLoading,
   dbError,
+  terminal,
+  height = 168,
+  onStartResize,
   onClearConsole,
   onRefreshDb,
   onOpenProblem,
@@ -209,6 +214,7 @@ export default function OutputDrawer({
         <SquareTerminal size={11} />
         <span className="uppercase tracking-[0.1em]">Output</span>
         {counts.problems > 0 && <CountBadge tone="danger">{counts.problems}</CountBadge>}
+        {terminal?.running && <Dot tone="accent" pulse />}
         <span className="ml-auto flex items-center gap-1">
           Show <ChevronUp size={11} />
         </span>
@@ -225,11 +231,28 @@ export default function OutputDrawer({
     if (tab === 'log') {
       return history.map((entry) => `[${clockOf(entry.createdAt)}] ${entry.stage} ${entry.status} ${entry.output}`).join('\n');
     }
+    if (tab === 'terminal' && terminal) {
+      return terminal.blocks
+        .map((block) => [block.command ? `❯ ${block.command}` : '', ...block.chunks.map((chunk) => chunk.text)].join(''))
+        .join('\n');
+    }
     return dbRows.map((row) => JSON.stringify(row, null, 2)).join('\n\n');
   };
 
   return (
-    <section className="flex h-[168px] shrink-0 flex-col border-t border-studio-line bg-studio-pane">
+    <section
+      className="relative flex shrink-0 flex-col border-t border-studio-line bg-studio-pane"
+      style={{ height }}
+      data-drawer
+    >
+      <div
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Resize output"
+        title="Drag to resize output"
+        onMouseDown={onStartResize}
+        className="absolute inset-x-0 -top-[3px] z-20 h-[5px] cursor-row-resize"
+      />
       <div className="flex h-8 shrink-0 items-center gap-0.5 border-b border-studio-line px-2">
         {TABS.map(({ id, label, icon: Icon }) => {
           const active = tab === id;
@@ -239,6 +262,7 @@ export default function OutputDrawer({
               key={id}
               type="button"
               onClick={() => onTab(id)}
+              data-drawer-tab={id}
               className={cx(
                 'relative flex h-full items-center gap-1.5 px-1.5 text-[10px] transition-colors',
                 active ? 'text-slate-100' : 'text-studio-faint hover:text-studio-muted'
@@ -251,6 +275,7 @@ export default function OutputDrawer({
                   {count > 99 ? '99+' : count}
                 </CountBadge>
               )}
+              {id === 'terminal' && terminal?.running && <Dot tone="accent" pulse />}
               {active && <span className="absolute inset-x-1 bottom-0 h-px bg-emerald-400/80" />}
             </button>
           );
@@ -272,6 +297,17 @@ export default function OutputDrawer({
               onClick={onClearConsole}
               title="Clear console"
               aria-label="Clear console"
+              className="flex h-6 w-6 items-center justify-center rounded text-studio-faint transition-colors hover:bg-studio-hover hover:text-slate-200"
+            >
+              <Trash2 size={11} />
+            </button>
+          )}
+          {tab === 'terminal' && terminal?.blocks.length > 0 && !terminal.running && (
+            <button
+              type="button"
+              onClick={terminal.clear}
+              title="Clear terminal"
+              aria-label="Clear terminal"
               className="flex h-6 w-6 items-center justify-center rounded text-studio-faint transition-colors hover:bg-studio-hover hover:text-slate-200"
             >
               <Trash2 size={11} />
@@ -307,6 +343,15 @@ export default function OutputDrawer({
             error={dbError}
             onRefresh={onRefreshDb}
           />
+        )}
+        {tab === 'terminal' && (
+          <div className="h-full min-h-0 overflow-hidden">
+            {terminal ? (
+              <TerminalView terminal={terminal} />
+            ) : (
+              <EmptyRow>Terminal is starting…</EmptyRow>
+            )}
+          </div>
         )}
       </div>
     </section>

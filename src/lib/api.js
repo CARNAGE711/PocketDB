@@ -24,7 +24,7 @@ export const api = {
   connectEngine: (uri, passphrase) => call('engine.connect', { uri, passphrase }),
 
   /* native helpers */
-  pickDirectory: () => call('app.pickDirectory'),
+  pickDirectory: (title) => call('app.pickDirectory', { title }),
   openDataFolder: (target) => call('app.openDataFolder', { target }),
 
   /* databases */
@@ -146,6 +146,18 @@ export const api = {
   webProjectImport: (db, project) => call('web.project.import', { db, project }),
   webProjectExportFile: (db, id) => call('web.project.exportFile', { db, id }),
   webProjectImportFile: (db) => call('web.project.importFile', { db }),
+  webProjectImportFolder: (db, folderPath) =>
+    call('web.project.importFolder', folderPath ? { db, path: folderPath } : { db }),
+
+  /* integrated terminal */
+  terminalCreate: (cwd) => call('terminal.create', { cwd }),
+  terminalRun: (id, command) => call('terminal.run', { id, command }),
+  terminalInput: (id, data) => call('terminal.input', { id, data }),
+  terminalStop: (id) => call('terminal.stop', { id }),
+  terminalSetCwd: (id, cwd) => call('terminal.setCwd', { id, cwd }),
+  terminalClear: (id) => call('terminal.clear', { id }),
+  terminalDispose: (id) => call('terminal.dispose', { id }),
+  onTerminalEvent: (callback) => window.pocketdb.onTerminalEvent(callback),
 
   /* server mode (localhost HTTP bridge) */
   serverStart: ({ port, token, lan } = {}) => call('server.start', { port, token, lan }),

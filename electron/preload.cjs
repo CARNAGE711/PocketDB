@@ -52,6 +52,16 @@ contextBridge.exposeInMainWorld('pocketdb', {
     return () => ipcRenderer.removeListener('update:status', handler);
   },
 
+  /**
+   * Subscribe to integrated-terminal output/exit events. Returns an
+   * unsubscribe function. Events carry the terminal session id.
+   */
+  onTerminalEvent: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('terminal:event', handler);
+    return () => ipcRenderer.removeListener('terminal:event', handler);
+  },
+
   // Static metadata about the bridge (handy for sanity checks in dev tools).
   bridgeVersion: '1.3.0',
 });

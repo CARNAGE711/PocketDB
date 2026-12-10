@@ -154,6 +154,29 @@ const metaUpdated = e.updateWebProject('webstudio', preserve.id, {
 ok('update keeps data collection', metaUpdated.dataCollection === 'people');
 ok('update keeps allow writes', metaUpdated.allowWrites === true);
 
+/* ---- imported-folder metadata + bulk file replacement ---- */
+const imported = e.createWebProject('webstudio', {
+  name: 'Imported folder',
+  template: 'imported',
+  entryPoint: 'src/main.jsx',
+  sourcePath: path.join(dir, 'react-source'),
+  mountId: 'app',
+});
+ok('imported project records sourcePath', path.isAbsolute(imported.sourcePath) && imported.sourcePath.endsWith('react-source'), imported.sourcePath);
+ok('imported project records mountId', imported.mountId === 'app');
+const dashboardBeforeReplace = e.getWebProject('webstudio', pDash.id).files.length;
+const replaced = e.replaceWebProjectFiles('webstudio', imported.id, [
+  { path: 'index.html', content: '<div id="app"></div>', type: 'html' },
+  { path: 'src/main.jsx', content: 'export default () => null;\n', type: 'jsx' },
+]);
+ok('bulk replace returns every file', replaced.length === 2);
+const importedReloaded = e.getWebProject('webstudio', imported.id);
+ok('bulk replace swaps the starter files', importedReloaded.files.length === 2 && importedReloaded.files.some((f) => f.path === 'src/main.jsx'));
+ok('bulk replace keeps other projects intact', e.getWebProject('webstudio', pDash.id).files.length === dashboardBeforeReplace);
+const importedDup = e.duplicateWebProject('webstudio', imported.id);
+ok('duplicated import keeps sourcePath and mountId', importedDup.sourcePath === imported.sourcePath && importedDup.mountId === 'app');
+ok('duplicated import copies imported files', importedDup.files.length === 2);
+
 /* ---- empty DB state ---- */
 e.createDatabase('empty');
 ok('empty DB has no projects', e.listWebProjects('empty').length === 0);

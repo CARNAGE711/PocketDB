@@ -11,10 +11,11 @@
 import { useCallback, useRef } from 'react';
 import {
   AlertCircle, CheckCircle2, Code2, Columns2, Database, Download, Eye,
-  FileCode2, FilePlus2, FolderPlus, ListChecks, Map as MapIcon, PanelLeft,
-  Play, RotateCcw, Save, Settings, SquareTerminal, Upload, X,
+  FileCode2, FilePlus2, FolderOpen, FolderPlus, ListChecks, Map as MapIcon, PanelLeft,
+  Play, RotateCcw, Save, Settings, SquareTerminal, Terminal, Upload, X,
 } from 'lucide-react';
 import useWebStudio from './webstudio/useWebStudio.js';
+import useTerminal from './webstudio/useTerminal.js';
 import { baseName, isHiddenPath } from './webstudio/helpers.js';
 import StudioHeader from './webstudio/StudioHeader.jsx';
 import ExplorerRail from './webstudio/ExplorerRail.jsx';
@@ -29,6 +30,10 @@ import StudioDialogs from './webstudio/StudioDialogs.jsx';
 export default function WebStudio({ db, dataDir = '', onClose }) {
   const studio = useWebStudio({ db, dataDir, onClose });
   const rowRef = useRef(null);
+  const terminal = useTerminal({
+    cwd: studio.project?.sourcePath || dataDir || '',
+    active: studio.drawerOpen && studio.drawerTab === 'terminal',
+  });
 
   const hasProject = Boolean(studio.project);
   const showEditor = studio.viewMode !== 'preview';
@@ -52,10 +57,18 @@ export default function WebStudio({ db, dataDir = '', onClose }) {
     (tab) => {
       studio.setDrawerOpen(true);
       studio.setDrawerTab(tab);
+      if (tab === 'terminal' && studio.drawerHeight < 240) studio.setDrawerHeight(300);
     },
     [studio]
   );
   const openProblems = useCallback(() => openDrawerTab('problems'), [openDrawerTab]);
+  const openTerminal = useCallback(() => {
+    if (!studio.project) {
+      studio.showToast('Open or create a project to use the integrated terminal.', 'error');
+      return;
+    }
+    openDrawerTab('terminal');
+  }, [openDrawerTab, studio]);
   const useTemplate = useCallback(
     (template) => studio.setDialog({ kind: 'new-project', template }),
     [studio]
@@ -93,12 +106,33 @@ export default function WebStudio({ db, dataDir = '', onClose }) {
     window.addEventListener('mouseup', onUp);
   };
 
+  const startDrawerResize = (event) => {
+    event.preventDefault();
+    const startY = event.clientY;
+    const startHeight = studio.drawerHeight;
+    const onMove = (moveEvent) => {
+      const next = startHeight + (startY - moveEvent.clientY);
+      studio.setDrawerHeight(Math.min(Math.round(window.innerHeight * 0.65), Math.max(120, next)));
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+    document.body.style.cursor = 'row-resize';
+    document.body.style.userSelect = 'none';
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
   if (!db) return null;
 
   /* Commands are rebuilt per render; the palette only exists while open. */
   const commandItems = [
     { id: 'new-project', label: 'Project: New project', detail: 'offline template', icon: FolderPlus, run: openNewProject },
     { id: 'manage-projects', label: 'Project: Manage projects', icon: FolderPlus, run: openManageProjects },
+    { id: 'import-folder', label: 'Project: Open React folder', detail: 'import from disk', icon: FolderOpen, run: () => studio.importProjectFolder() },
     { id: 'import-project', label: 'Project: Import from JSON', icon: Upload, run: () => studio.importProject() },
     { id: 'export-project', label: 'Project: Export to JSON', detail: studio.project?.name, icon: Download, run: () => studio.exportProject() },
     ...(hasProject
@@ -122,6 +156,7 @@ export default function WebStudio({ db, dataDir = '', onClose }) {
     { id: 'show-problems', label: 'Output: Problems', icon: AlertCircle, run: () => openDrawerTab('problems') },
     { id: 'show-log', label: 'Output: Job log', icon: ListChecks, run: () => openDrawerTab('log') },
     { id: 'show-data', label: 'Output: DB data', icon: Database, run: () => openDrawerTab('data') },
+    { id: 'show-terminal', label: 'Terminal: Focus integrated terminal', detail: 'offline shell', icon: Terminal, run: openTerminal },
     { id: 'close-studio', label: 'Web Studio: Close', detail: 'Alt+8', icon: X, run: () => studio.requestClose() },
   ];
 
@@ -152,7 +187,9 @@ export default function WebStudio({ db, dataDir = '', onClose }) {
         onOpenFiles={openFiles}
         onOpenProjects={openManageProjects}
         onOpenSettings={openSettings}
+        onOpenTerminal={openTerminal}
         onImport={() => studio.importProject()}
+        onImportFolder={() => studio.importProjectFolder()}
         onExport={() => studio.exportProject()}
         onOpenJobLog={() => openDrawerTab('log')}
         onClose={() => studio.requestClose()}
@@ -191,6 +228,7 @@ export default function WebStudio({ db, dataDir = '', onClose }) {
               onNewProject={openNewProject}
               onUseTemplate={useTemplate}
               onImportProject={() => studio.importProject()}
+              onImportFolder={() => studio.importProjectFolder()}
               onManageProjects={openManageProjects}
             />
           ) : (
@@ -260,7 +298,7 @@ export default function WebStudio({ db, dataDir = '', onClose }) {
                   <OutputDrawer
                     open={studio.drawerOpen}
                     tab={studio.drawerTab}
-                    onTab={studio.setDrawerTab}
+                    onTab={openDrawerTab}
                     onToggle={() => studio.setDrawerOpen((value) => !value)}
                     consoleLogs={studio.consoleLogs}
                     problems={studio.problems}
@@ -270,6 +308,9 @@ export default function WebStudio({ db, dataDir = '', onClose }) {
                     dbTotal={studio.dbTotal}
                     dbLoading={studio.dbLoading}
                     dbError={studio.dbError}
+                    terminal={terminal}
+                    height={studio.drawerHeight}
+                    onStartResize={startDrawerResize}
                     onClearConsole={studio.clearConsole}
                     onRefreshDb={studio.loadDbRows}
                     onOpenProblem={openProblem}
@@ -281,7 +322,7 @@ export default function WebStudio({ db, dataDir = '', onClose }) {
                 <OutputDrawer
                   open={studio.drawerOpen}
                   tab={studio.drawerTab}
-                  onTab={studio.setDrawerTab}
+                  onTab={openDrawerTab}
                   onToggle={() => studio.setDrawerOpen((value) => !value)}
                   consoleLogs={studio.consoleLogs}
                   problems={studio.problems}
@@ -291,6 +332,9 @@ export default function WebStudio({ db, dataDir = '', onClose }) {
                   dbTotal={studio.dbTotal}
                   dbLoading={studio.dbLoading}
                   dbError={studio.dbError}
+                  terminal={terminal}
+                  height={studio.drawerHeight}
+                  onStartResize={startDrawerResize}
                   onClearConsole={studio.clearConsole}
                   onRefreshDb={studio.loadDbRows}
                   onOpenProblem={openProblem}
@@ -357,6 +401,7 @@ export default function WebStudio({ db, dataDir = '', onClose }) {
         onNewProject={openNewProject}
         onOpenProject={(id) => studio.openProject(id)}
         onImportProject={() => studio.importProject()}
+        onImportFolder={() => studio.importProjectFolder()}
         onExportProject={(project) => studio.exportProject(project)}
         onRequestDuplicateProject={(project) => studio.setDialog({ kind: 'duplicate-project', project })}
         onDuplicateProject={studio.duplicateProject}

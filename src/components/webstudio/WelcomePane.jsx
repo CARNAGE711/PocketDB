@@ -20,6 +20,7 @@ export default function WelcomePane({
   onNewProject,
   onUseTemplate,
   onImportProject,
+  onImportFolder,
   onManageProjects,
 }) {
   return (
@@ -37,14 +38,20 @@ export default function WelcomePane({
           Your files live in PocketDB. esbuild compiles them on this machine, and the
           sandboxed preview reads real database records through{' '}
           <span className="font-mono text-[11px] text-emerald-300/90">window.pocketdb</span>.
+          Open an existing React folder to compile against its local{' '}
+          <span className="font-mono text-[11px] text-emerald-300/90">node_modules</span> and run
+          npm scripts in the integrated terminal.
         </p>
 
         <div className="mt-6 flex flex-wrap items-center gap-2">
           <StudioButton variant="primary" className="h-9 px-4 text-[12px]" onClick={onNewProject}>
             <Plus size={14} /> New web project
           </StudioButton>
-          <StudioButton variant="subtle" className="h-9 px-3" onClick={onImportProject}>
-            <Upload size={13} /> Import project
+          <StudioButton variant="subtle" className="h-9 px-3" onClick={onImportFolder}>
+            <FolderOpen size={13} /> Open React folder
+          </StudioButton>
+          <StudioButton variant="ghost" className="h-9 px-3" onClick={onImportProject}>
+            <Upload size={13} /> Import JSON
           </StudioButton>
           {projects.length > 0 && (
             <StudioButton variant="ghost" className="h-9 px-3" onClick={onManageProjects}>
