@@ -73,6 +73,18 @@ function registerIpc(defaultDataDir) {
     if (focused && !focused.isDestroyed()) return focused;
     return BrowserWindow.getAllWindows().find((win) => !win.isDestroyed());
   };
+  const showOpenDialog = (options) => {
+    const parent = dialogParent();
+    return parent
+      ? dialog.showOpenDialog(parent, options)
+      : dialog.showOpenDialog(options);
+  };
+  const showSaveDialog = (options) => {
+    const parent = dialogParent();
+    return parent
+      ? dialog.showSaveDialog(parent, options)
+      : dialog.showSaveDialog(options);
+  };
 
   // Saved connections live next to the app's user data (shared with VS Code).
   const connections = new ConnectionsStore(
@@ -262,7 +274,7 @@ function registerIpc(defaultDataDir) {
 
     /* -- native shell helpers --------------------------------------- */
     'app.pickDirectory': async ({ title, allowCreate = true } = {}) => {
-      const res = await dialog.showOpenDialog({
+      const res = await showOpenDialog({
         title: title || 'Choose PocketDB data directory',
         properties: allowCreate ? ['openDirectory', 'createDirectory'] : ['openDirectory'],
       });
@@ -368,7 +380,7 @@ function registerIpc(defaultDataDir) {
     'files.saveAs': async ({ db, id }) => {
       const file = getEngine().getFile(db, id);
       if (!file) throw new Error('File not found.');
-      const res = await dialog.showSaveDialog({ defaultPath: file.filename });
+      const res = await showSaveDialog({ defaultPath: file.filename });
       if (res.canceled || !res.filePath) return null;
       fs.writeFileSync(res.filePath, Buffer.from(file.base64, 'base64'));
       return res.filePath;
@@ -502,14 +514,10 @@ function registerIpc(defaultDataDir) {
     'web.project.importFolder': async ({ db, path: folderPath } = {}) => {
       let selected = folderPath ? String(folderPath) : '';
       if (!selected) {
-        const options = {
+        const res = await showOpenDialog({
           title: 'Open a React project folder',
           properties: ['openDirectory'],
-        };
-        const parent = dialogParent();
-        const res = parent
-          ? await dialog.showOpenDialog(parent, options)
-          : await dialog.showOpenDialog(options);
+        });
         if (res.canceled || res.filePaths.length === 0) return { canceled: true };
         selected = res.filePaths[0];
       }
@@ -560,7 +568,7 @@ function registerIpc(defaultDataDir) {
         exportedAt: new Date().toISOString(),
       };
       const safeName = project.name.replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '') || 'web-project';
-      const res = await dialog.showSaveDialog({
+      const res = await showSaveDialog({
         title: 'Export web project',
         defaultPath: `${safeName}.pocketweb.json`,
         filters: [{ name: 'PocketDB web project', extensions: ['json'] }],
@@ -571,7 +579,7 @@ function registerIpc(defaultDataDir) {
     },
 
     'web.project.importFile': async ({ db }) => {
-      const res = await dialog.showOpenDialog({
+      const res = await showOpenDialog({
         title: 'Import web project',
         properties: ['openFile'],
         filters: [{ name: 'PocketDB web project', extensions: ['json'] }],
@@ -612,7 +620,7 @@ function registerIpc(defaultDataDir) {
       const isCsv = format === 'csv';
       const content = isCsv ? toCsv(documents) : JSON.stringify(documents, null, 2);
       const ext = isCsv ? 'csv' : 'json';
-      const res = await dialog.showSaveDialog({
+      const res = await showSaveDialog({
         title: `Export "${coll}"`,
         defaultPath: `${db}-${coll}.${ext}`,
         filters: [{ name: ext.toUpperCase(), extensions: [ext] }],

@@ -676,6 +676,7 @@ async function target() {
   ws.close();
   child.kill();
   try { execSync('taskkill /F /IM electron.exe', { stdio: 'ignore' }); } catch { /* gone */ }
+  try { execSync('taskkill /F /IM PocketDB.exe', { stdio: 'ignore' }); } catch { /* gone */ }
   fs.rmSync(dataDir, { recursive: true, force: true });
   fs.rmSync(importDir, { recursive: true, force: true });
   process.exit(0);
@@ -685,6 +686,7 @@ async function target() {
   console.error(appLog.split(/\r?\n/).slice(-30).join('\n'));
   try { child.kill(); } catch { /* ignore */ }
   try { execSync('taskkill /F /IM electron.exe', { stdio: 'ignore' }); } catch { /* ignore */ }
+  try { execSync('taskkill /F /IM PocketDB.exe', { stdio: 'ignore' }); } catch { /* ignore */ }
   fs.rmSync(importDir, { recursive: true, force: true });
   process.exit(1);
 });
