@@ -63,5 +63,5 @@ contextBridge.exposeInMainWorld('pocketdb', {
   },
 
   // Static metadata about the bridge (handy for sanity checks in dev tools).
-  bridgeVersion: '1.3.2',
+  bridgeVersion: '1.3.0',
 });

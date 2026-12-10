@@ -63,49 +63,34 @@ export function normalizeProjectPath(input) {
     .join('/');
 }
 
-/** Generated compiler metadata that must never appear as a project file. */
-const INTERNAL_DIRS = new Set(['.pocketdb']);
-/** Marker files used only to keep an empty folder in the tree. */
-const MARKER_FILES = new Set(['.keep']);
-
-export const isInternalPath = (path = '') =>
-  String(path).split('/').some((part) => INTERNAL_DIRS.has(part));
-
-export const isMarkerPath = (path = '') =>
-  MARKER_FILES.has(String(path).split('/').pop() || '');
-
-/**
- * A path users should see. Dotfiles such as `.env` and `.gitignore` are part
- * of an imported repository and stay visible; only compiler metadata and
- * empty-folder markers are hidden.
- */
-export const isVisibleProjectPath = (path = '') => {
-  const clean = normalizeProjectPath(path);
-  return Boolean(clean) && !isInternalPath(clean) && !isMarkerPath(clean);
-};
+/** A path is a hidden marker (e.g. folder/.keep) when any segment starts "." */
+export const isHiddenPath = (path = '') => path.split('/').some((part) => part.startsWith('.'));
 
 /* ------------------------------------------------------------------ */
 /* File tree                                                          */
 /* ------------------------------------------------------------------ */
 
 /**
- * Build a nested tree from flat virtual paths. The generated `.pocketdb`
- * wrapper is compiled but hidden; `.keep` marker files are skipped as rows
- * while their directories are kept so "empty" folders still appear.
+ * Build a nested tree from flat virtual paths. Hidden marker files are
+ * skipped as rows but their directories are kept, so an "empty" folder
+ * created with `.keep` still appears in the explorer.
  */
 export function makeTree(paths) {
   const root = { dirs: new Map(), files: [] };
 
   for (const raw of paths) {
     const path = normalizeProjectPath(raw);
-    if (!path || isInternalPath(path)) continue;
+    if (!path) continue;
     const parts = path.split('/');
+    // Internal metadata (for example the generated `.pocketdb/entry.jsx`
+    // mount wrapper) is compiled but never shown as an explorer folder.
+    if (parts.slice(0, -1).some((part) => part.startsWith('.'))) continue;
     let node = root;
     for (let i = 0; i < parts.length - 1; i += 1) {
       if (!node.dirs.has(parts[i])) node.dirs.set(parts[i], { dirs: new Map(), files: [] });
       node = node.dirs.get(parts[i]);
     }
-    if (isMarkerPath(path)) continue;
+    if (parts[parts.length - 1].startsWith('.')) continue;
     node.files.push({ path, name: parts[parts.length - 1] });
   }
 

@@ -2,27 +2,11 @@
  * EditorPane — low-profile tabs and a Monaco surface that blends into the
  * #0c1119 workspace. The minimap stays off by default and is one click away.
  */
-import { FileCode2, FileText, Map as MapIcon, Search, X, Save } from 'lucide-react';
+import { FileCode2, Map as MapIcon, Search, X, Save } from 'lucide-react';
 import MonacoEditor from '@monaco-editor/react';
 import '../../lib/monacoSetup.js';
 import { baseName, languageOf } from './helpers.js';
 import { IconButton, Kbd, cx } from './primitives.jsx';
-
-function BinaryAssetPanel({ path }) {
-  return (
-    <div className="flex h-full flex-col items-center justify-center px-8 text-center">
-      <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-studio-line bg-white/[0.03]">
-        <FileText size={20} className="text-studio-faint" />
-      </div>
-      <p className="text-[13px] text-studio-text">Binary asset</p>
-      <p className="mt-1 max-w-sm break-all font-mono text-[11px] text-studio-muted">{path}</p>
-      <p className="mt-2 max-w-sm text-[11px] leading-relaxed text-studio-faint">
-        The file is part of the imported folder and is served from disk when the preview builds.
-        Edit it with an external editor, then press Rebuild.
-      </p>
-    </div>
-  );
-}
 
 function EditorTabs({ openPaths, activePath, dirtyPaths, onOpenFile, onCloseFile }) {
   return (
@@ -75,7 +59,6 @@ export default function EditorPane({
   openPaths,
   activePath,
   files,
-  binaryPaths = new Set(),
   dirtyPaths,
   minimap,
   onToggleMinimap,
@@ -115,9 +98,7 @@ export default function EditorPane({
       </div>
 
       <div className="relative min-h-0 flex-1">
-        {activePath && binaryPaths.has(activePath) ? (
-          <BinaryAssetPanel path={activePath} />
-        ) : activePath ? (
+        {activePath ? (
           <MonacoEditor
             height="100%"
             width="100%"

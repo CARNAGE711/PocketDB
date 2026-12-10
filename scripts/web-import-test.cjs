@@ -23,12 +23,6 @@ function write(root, relative, content) {
   fs.writeFileSync(target, content, 'utf8');
 }
 
-function writeBytes(root, relative, content) {
-  const target = path.join(root, relative);
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.writeFileSync(target, content);
-}
-
 function makeSample(root) {
   write(root, 'package.json', JSON.stringify({
     name: 'imported-react-app',
@@ -89,14 +83,9 @@ export default function Card() {
   ));
   write(root, 'src/styles.css', '.shell{color:#e6e9ef;}.card{border:1px solid #10b981;}');
   write(root, 'src/logo.svg', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>');
-  write(root, '.env', 'POCKETDB_SECRET=local-only\n');
-  write(root, '.gitignore', 'node_modules/\ndist/\n');
+  write(root, '.env', 'POCKETDB_SECRET=do-not-import\n');
   write(root, 'node_modules/ignored-package/index.js', 'throw new Error("must not be imported");\n');
   write(root, 'package-lock.json', '{ "lockfileVersion": 3 }\n');
-  writeBytes(root, 'project_structure.txt', Buffer.concat([
-    Buffer.from([0xff, 0xfe]),
-    Buffer.from('PROJECT_STRUCTURE_UTF16_OK\r\n', 'utf16le'),
-  ]));
 }
 
 function makeWrapperSample(root) {
@@ -116,14 +105,10 @@ function makeNestedRepoSample(root) {
     devDependencies: { concurrently: '^9.1.2' },
   }, null, 2));
   write(root, 'README.md', '# semester project\n');
-  write(root, 'package-lock.json', '{ "lockfileVersion": 3 }\n');
-  write(root, '.env', 'ROOT_ENV=local\n');
   write(root, 'backend/package.json', JSON.stringify({
     name: 'api',
     dependencies: { express: '^4.19.2' },
   }, null, 2));
-  write(root, 'backend/.env', 'MONGO_URI=mongodb://localhost/pocketdb-test\n');
-  write(root, 'backend/package-lock.json', '{ "lockfileVersion": 3 }\n');
   write(root, 'backend/src/main.js', `const express = require('express');\nconst BACKEND_ONLY_MARKER = 'BACKEND_SHOULD_NOT_BUNDLE';\nmodule.exports = { express, BACKEND_ONLY_MARKER };\n`);
   write(root, 'client/package.json', JSON.stringify({
     name: 'nested-store',
@@ -146,9 +131,8 @@ createRoot(document.getElementById('root')).render(<App />);
   write(root, 'client/src/App.jsx', `import Badge from '@/components/Badge';
 import Extra from '@ui/Extra';
 import { marker } from 'nested-lib';
-import logo from './assets/logo.webp';
 export default function App() {
-  return <div><h1>NESTED_REPO_APP_OK</h1><Badge /><Extra /><em>{marker}</em><img src={logo} alt="asset" /></div>;
+  return <div><h1>NESTED_REPO_APP_OK</h1><Badge /><Extra /><em>{marker}</em></div>;
 }
 `);
   write(root, 'client/src/components/Badge.jsx', `export default function Badge() {
@@ -166,10 +150,6 @@ export default function App() {
   }, null, 2));
   write(root, 'client/node_modules/nested-lib/index.js', `export const marker = 'NESTED_LIB_OK';\n`);
   write(root, 'client/src/styles.css', '.nested{color:#14b8a6;}');
-  write(root, 'client/.gitignore', 'node_modules/\ndist/\n');
-  writeBytes(root, 'client/src/assets/logo.webp', Buffer.from([
-    0x52, 0x49, 0x46, 0x46, 0x00, 0x01, 0x02, 0x03,
-  ]));
 }
 
 function makeDiskDepsSample(root) {
@@ -242,40 +222,14 @@ function build(engine, db, projectId) {
   ok('source path is recorded', scan.sourcePath === path.resolve(sample));
   ok('source and assets were imported', scan.files.some((f) => f.path === 'src/components/Card.jsx') && scan.files.some((f) => f.path === 'src/logo.svg'));
   ok('node_modules was ignored', !scan.files.some((f) => f.path.startsWith('node_modules/')));
-  ok(
-    'binary assets are listed but stay on disk',
-    scan.files.some((f) => f.path === 'public/tiny.png' && f.binary === true && f.content === '')
-  );
-  ok(
-    '.env and lockfiles are imported',
-    scan.files.some((f) => f.path === '.env' && f.content.includes('POCKETDB_SECRET')) &&
-      scan.files.some((f) => f.path === 'package-lock.json')
-  );
-  ok(
-    'dotfiles are imported',
-    scan.files.some((f) => f.path === '.gitignore' && f.content.includes('node_modules'))
-  );
-  ok(
-    'UTF-16 text is decoded',
-    scan.files.some(
-      (f) => f.path === 'project_structure.txt' && f.content.includes('PROJECT_STRUCTURE_UTF16_OK')
-    )
-  );
-  ok(
-    'scan reports file stats',
-    scan.stats.files >= 9 && scan.stats.bytes > 0 && scan.stats.binary >= 1,
-    JSON.stringify(scan.stats)
-  );
+  ok('binary assets stay on disk', !scan.files.some((f) => f.path === 'public/tiny.png'));
+  ok('.env and lockfiles were ignored', !scan.files.some((f) => f.path === '.env' || f.path === 'package-lock.json'));
+  ok('scan reports file stats', scan.stats.files >= 6 && scan.stats.bytes > 0, JSON.stringify(scan.stats));
 
   const imported = importIntoEngine(engine, 'imp', scan);
   ok('imported project keeps sourcePath', imported.sourcePath === path.resolve(sample));
   ok('imported project keeps mountId', imported.mountId === 'app');
   ok('imported project files persisted', imported.files.length === scan.files.length);
-  ok(
-    'imported project keeps env and binary metadata',
-    imported.files.some((f) => f.path === '.env' && f.content.includes('POCKETDB_SECRET')) &&
-      imported.files.some((f) => f.path === 'public/tiny.png' && f.binary === true)
-  );
 
   const built = await build(engine, 'imp', imported.id);
   ok('imported folder builds', built.ok, JSON.stringify(built.errors));
@@ -287,13 +241,6 @@ function build(engine, db, projectId) {
   ok('mount id is used in the preview', built.html.includes('<div id="app"></div>'));
   ok('SVG import is inlined', built.html.includes('data:image/svg+xml'));
   ok('virtual React runtime is used without node_modules', built.details.runtime === 'bundled React');
-  ok('binary asset count is reported by the build', built.details.assets === 1, JSON.stringify(built.details));
-
-  const duplicated = engine.duplicateWebProject('imp', imported.id, 'imported-copy');
-  ok(
-    'duplicated projects keep binary placeholders',
-    duplicated.files.some((f) => f.path === 'public/tiny.png' && f.binary === true)
-  );
 
   /* ---- repo root with the React app nested one level down ---- */
   const nestedRepo = path.join(tmp, 'nested-repo');
@@ -306,16 +253,7 @@ function build(engine, db, projectId) {
   ok('nested entry point is repository-relative', nestedScan.entryPoint === 'client/src/main.jsx', nestedScan.entryPoint);
   ok('nested import warns which folder was used', nestedScan.warnings.some((w) => w.includes('client')));
   ok('nested import includes the backend files', nestedScan.files.some((f) => f.path === 'backend/src/main.js'));
-  ok(
-    'nested import includes backend env and lockfiles',
-    nestedScan.files.some((f) => f.path === 'backend/.env' && f.content.includes('MONGO_URI')) &&
-      nestedScan.files.some((f) => f.path === 'backend/package-lock.json')
-  );
   ok('nested app keeps source paths repository-relative', nestedScan.files.some((f) => f.path === 'client/src/App.jsx'));
-  ok(
-    'nested binary assets are listed in the tree',
-    nestedScan.files.some((f) => f.path === 'client/src/assets/logo.webp' && f.binary === true)
-  );
   const nestedProject = importIntoEngine(engine, 'imp', nestedScan);
   ok('imported repo keeps appRoot', nestedProject.appRoot === 'client', nestedProject.appRoot);
   const nestedBuild = await build(engine, 'imp', nestedProject.id);
@@ -324,7 +262,6 @@ function build(engine, db, projectId) {
   ok('nested app @/ alias resolves inside the app', nestedBuild.html.includes('NESTED_ALIAS_OK'));
   ok('nested app tsconfig alias uses the app base', nestedBuild.html.includes('NESTED_TSCONFIG_ALIAS_OK'));
   ok('nested app resolves its own node_modules', nestedBuild.html.includes('NESTED_LIB_OK'));
-  ok('nested binary asset loads from disk', nestedBuild.html.includes('data:image/webp'));
   ok('nested build does not bundle the backend', !nestedBuild.html.includes('BACKEND_SHOULD_NOT_BUNDLE'));
 
   /* ---- component-only folder gets a generated mount wrapper ---- */
