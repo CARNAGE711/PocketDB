@@ -186,8 +186,8 @@ async function target() {
 
   /* Launchpad → Open Web Studio, then return to the launchpad to connect normally. */
   assert.ok(await clickText('Open Web Studio'), 'launchpad Web Studio button');
-  text = await waitFor('No web project selected', 'studio from launchpad', 20000);
-  assert.ok(text.includes('PocketDB Web Studio'), 'launchpad opened the studio');
+  text = await waitFor('New web project', 'studio from launchpad', 20000);
+  assert.ok(text.includes('New web project'), 'launchpad opened the studio');
   assert.ok(await clickAria('Close Web Studio'), 'studio close button');
   await waitFor('Collections', 'dashboard after studio');
   assert.ok(await clickAria('Connections'), 'connections button');
@@ -323,14 +323,14 @@ async function target() {
   /* ---- Web Studio: open with Alt+8, create a project, build + preview ---- */
   await evalJs(`window.dispatchEvent(new KeyboardEvent('keydown', { key: '8', altKey: true, bubbles: true }))`);
   try {
-    text = await waitFor('No web project selected', 'web studio welcome');
+    text = await waitFor('New web project', 'web studio welcome');
   } catch (err) {
     console.error('DEBUG body after Alt+8:\n' + (await bodyText()).slice(0, 1600));
     throw err;
   }
-  assert.ok(text.includes('PocketDB Web Studio'), 'studio shell visible');
+  assert.ok(text.includes('New web project'), 'studio shell visible');
   assert.ok(await clickText('New web project'), 'new project CTA');
-  await waitFor('Starter template', 'project dialog');
+  await waitFor('Blank app', 'project dialog');
   const projectName = await evalJs(`(() => {
     const modal = document.querySelector('.fixed.inset-0');
     const input = modal && modal.querySelector('input');
@@ -350,8 +350,38 @@ async function target() {
   await waitForEval(`Boolean(document.querySelector('.monaco-editor'))`, 'Monaco editor');
   text = await bodyText();
   assert.ok(text.includes('main.jsx') && text.includes('App.jsx'), 'explorer lists starter files');
-  assert.ok(text.includes('Built') || text.includes('Run'), 'status bar build state');
+  assert.ok(text.includes('Ready') || text.includes('Bundle'), 'status bar build state');
   ok('Web Studio opens from Alt+8, creates a project and mounts a preview');
+
+  /* New studio chrome: job stepper, auto-run and device controls. */
+  text = await bodyText();
+  assert.ok(text.includes('Read DB files') && text.includes('Compile TSX / CSS'), 'job stepper stages');
+  assert.ok(text.includes('Bundle offline') && text.includes('Mount app'), 'job stepper completes');
+  const autoRunState = await evalJs(
+    `(() => {
+      const b = document.querySelector('button[role="switch"][aria-label="Auto-run after save"]');
+      return b ? b.getAttribute('aria-checked') : null;
+    })()`
+  );
+  assert.strictEqual(autoRunState, 'true', 'auto-run enabled by default');
+  await evalJs(`document.querySelector('button[aria-label="Tablet viewport"]')?.click()`);
+  const deviceWidth = await evalJs(
+    `(() => {
+      const f = document.querySelector('iframe[title="Web Studio preview"]');
+      return f ? f.parentElement.style.width : null;
+    })()`
+  );
+  assert.strictEqual(deviceWidth, '640px', 'tablet viewport width');
+  await evalJs(`document.querySelector('button[aria-label="Desktop viewport"]')?.click()`);
+  ok('studio chrome shows the job stepper, auto-run and viewport controls');
+
+  /* DB Data tab reads the bound collection through the renderer API. */
+  await evalJs(`(() => {
+    const tab = [...document.querySelectorAll('button')].find((b) => b.textContent.trim().startsWith('DB Data'));
+    tab?.click();
+  })()`);
+  await waitFor('records', 'DB data drawer');
+  ok('DB Data drawer lists the bound collection');
 
   /* The preview bridge: window.PocketDB.find() resolves through the studio.
      The sandboxed preview is an out-of-process iframe, auto-attached above. */
@@ -395,14 +425,60 @@ async function target() {
   /* Preview console capture (the runtime shim forwards console.* to the studio). */
   await evalPreview(`console.log('hello from the preview')`, false);
   await evalJs(`(() => {
-    const tab = [...document.querySelectorAll('button')].find((b) => b.textContent.startsWith('Preview Console'));
+    const tab = [...document.querySelectorAll('button')].find((b) => b.textContent.trim().startsWith('Console'));
     tab?.click();
   })()`);
   text = await waitFor('hello from the preview', 'preview console output');
-  assert.ok(/preview console/i.test(text), 'console panel active');
+  const consoleTabActive = await evalJs(`(() => {
+    const tab = [...document.querySelectorAll('button')].find((b) => b.textContent.trim().startsWith('Console'));
+    return tab ? tab.className.includes('text-slate-100') : false;
+  })()`);
+  assert.ok(consoleTabActive, 'console panel active');
   ok('preview console messages reach the studio');
 
-  /* Close from the activity bar, then reopen from the navbar. */
+  /* Header view modes: code-only, preview-only and split. */
+  const clickTitle = (title) => evalJs(`document.querySelector('button[title="${title}"]')?.click()`);
+  const paneVisible = (selector) => evalJs(
+    `(() => {
+      const el = document.querySelector('${selector}');
+      if (!el) return false;
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    })()`
+  );
+  assert.ok(await evalJs(`Boolean(document.querySelector('button[title="Editor only"]'))`), 'view mode segmented control');
+  await clickTitle('Editor only');
+  await waitForEval(
+    `(() => {
+      const editor = document.querySelector('[data-editor-pane]');
+      const preview = document.querySelector('[data-preview-pane]');
+      return Boolean(editor && editor.getBoundingClientRect().width > 0 && preview && preview.getBoundingClientRect().width === 0);
+    })()`,
+    'code-only view'
+  );
+  await clickTitle('Preview only');
+  await waitForEval(
+    `(() => {
+      const editor = document.querySelector('[data-editor-pane]');
+      const preview = document.querySelector('[data-preview-pane]');
+      return Boolean(editor && editor.getBoundingClientRect().width === 0 && preview && preview.getBoundingClientRect().width > 0);
+    })()`,
+    'preview-only view'
+  );
+  await clickTitle('Editor and preview');
+  await waitForEval(
+    `(() => {
+      const editor = document.querySelector('[data-editor-pane]');
+      const preview = document.querySelector('[data-preview-pane]');
+      return Boolean(editor && editor.getBoundingClientRect().width > 0 && preview && preview.getBoundingClientRect().width > 0);
+    })()`,
+    'split view'
+  );
+  assert.ok(await evalJs(`Boolean(document.querySelector('.monaco-editor'))`), 'editor retained across view modes');
+  assert.ok(await paneVisible('[data-preview-pane]'), 'preview visible in split');
+  ok('header switches between split, code and preview views');
+
+  /* Close from the header, then reopen from the navbar. */
   assert.ok(await clickAria('Close Web Studio'), 'close studio button');
   await waitFor('view of people', 'back to collection surface');
   assert.ok(await clickAria('Open Web Studio'), 'navbar Web Studio launcher');

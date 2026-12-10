@@ -1079,7 +1079,11 @@ export default function App() {
             </div>
           </div>
         ) : surface === 'web' ? (
-          <WebStudio db={activeDb} onClose={() => setSurface(activeColl ? 'coll' : 'home')} />
+          <WebStudio
+            db={activeDb}
+            dataDir={connState.info?.dataDir || ''}
+            onClose={() => setSurface(activeColl ? 'coll' : 'home')}
+          />
         ) : surface === 'files' ? (
           <FilesVault db={activeDb} key={activeDb} />
         ) : !activeColl ? (

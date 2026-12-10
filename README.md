@@ -15,6 +15,7 @@ engine built with Node.js.
 | **Storage engine** | Filesystem hierarchy: database folder → NDJSON collection files, atomic writes, auto ObjectId |
 | **Query engine** | Dot-notation selectors with `$eq $ne $gt $gte $lt $lte $in $nin $regex $exists` + `$and/$or/$not` + token-based full-text `$text` |
 | **Studio UI** | Hub-and-surface console: top command bar with history-aware back, database/collection switchers (filter box, ★ pinned & recent collections, live count chips, database stats chip, labeled data-tools cluster), **persistent collection tabs**, per-database dashboard (stat tiles + collection cards), grid ↔ ledger ↔ JSON-tree explorer, bottom filter console (JSON editor **+ visual Builder**), insert/edit dialogs |
+| **Web Studio** | Built-in offline React IDE (Alt+8): PocketDB-backed projects, virtual file tree, Monaco tabs with diagnostics, esbuild bundling, sandboxed live preview, `window.pocketdb` read/write bridge, console / job-log / problems / DB-data drawer — no CDN or npm |
 | **Pagination** | Collection reads are paged (25 / 50 / 100 / 250 per page) with a live `matched` count — no giant dumps |
 | **Saved queries** | Name and persist per-collection filters; reload them from the console's Saved menu or the Ctrl+K palette |
 | **Export** | One-click collection export to JSON or CSV (dotted-path columns), via save dialog |
@@ -118,6 +119,8 @@ pocketdb/
         ├── ShortcutsDialog.jsx  # keyboard reference
         ├── DocumentDialogs.jsx  # insert / edit ($set / $unset) dialogs
         ├── NewDatabaseDialog.jsx# create-database sheet (name/color/favorite/seed)
+        ├── WebStudio.jsx       # offline React IDE shell: header, panes, resizing, dialogs
+        ├── webstudio/          # studio modules: hook, explorer, editor, preview, output, palette
         ├── MonacoJsonEditor.jsx # shared Monaco wrapper
         └── ui.jsx               # Button, Modal, PromptDialog, ConfirmDialog, Banner, Kbd, Switch, Segmented
 ```
