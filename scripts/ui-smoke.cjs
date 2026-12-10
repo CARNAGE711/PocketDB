@@ -591,14 +591,24 @@ async function target() {
   assert.ok(importResult.data.stats.files >= 5, 'folder files imported');
   assert.strictEqual(
     importResult.data.project.sourcePath.toLowerCase(),
-    appDir.toLowerCase(),
-    'nested app source path recorded'
+    importDir.toLowerCase(),
+    'repository source path recorded'
+  );
+  assert.strictEqual(importResult.data.project.appRoot, 'client', 'nested app subfolder recorded');
+  assert.strictEqual(
+    importResult.data.project.entryPoint,
+    'client/src/main.jsx',
+    'entry point is repository-relative'
+  );
+  assert.ok(
+    importResult.data.project.files.some((file) => file.path === 'backend/src/main.js'),
+    'backend files imported'
   );
   assert.ok(
     (importResult.data.warnings || []).some((warning) => warning.includes('client')),
     'nested app location reported'
   );
-  ok('IPC imports a repo root and opens the nested React app');
+  ok('IPC imports a repo root with backend files and opens the nested React app');
 
   /* Remount Web Studio so the projects list reloads, then auto-open the newest project. */
   assert.ok(await clickAria('Close Web Studio'), 'close studio before folder reopen');

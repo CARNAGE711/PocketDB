@@ -86,6 +86,28 @@ function readPackageJson(folderPath) {
   }
 }
 
+/**
+ * Project files as seen from the React app folder. When the app is nested in a
+ * repository, virtual paths stay repository-relative (so `backend/` is part of
+ * the project) while entry/alias detection works on app-relative paths.
+ */
+function appFileView(files, appRoot) {
+  if (!appRoot) {
+    return {
+      files,
+      byPath: new Map(files.map((file) => [file.path, file])),
+    };
+  }
+  const prefix = `${appRoot}/`;
+  const scoped = files
+    .filter((file) => file.path.startsWith(prefix))
+    .map((file) => ({ ...file, path: file.path.slice(prefix.length) }));
+  return {
+    files: scoped,
+    byPath: new Map(scoped.map((file) => [file.path, file])),
+  };
+}
+
 function hasReactDependency(pkg) {
   return Boolean(
     pkg &&
@@ -431,7 +453,7 @@ function projectName(pkg, root) {
  * @param {string} folderPath absolute folder selected by the user
  * @returns {{
  *   name: string, description: string, entryPoint: string, mountId: string,
- *   sourcePath: string, reactMajor: number,
+ *   sourcePath: string, appRoot: string, reactMajor: number,
  *   files: Array<{path:string, content:string, type:string}>,
  *   stats: {files:number, bytes:number, skipped:number, directories:number},
  *   warnings: string[]
@@ -447,53 +469,64 @@ function scanReactProjectFolder(folderPath) {
   }
   if (!stat.isDirectory()) throw new Error('Choose a project folder, not a file.');
 
-  /* A picked repository often contains the app in a subdirectory. Import the
-     app folder itself so sourcePath, node_modules and the terminal all point
-     at the right place. */
+  /* A picked repository often contains the React app in a subdirectory
+     (`website123/`) next to backend, docs and other folders. Import the whole
+     repository so those files stay visible and usable in the terminal, but
+     remember which subfolder is the React app that builds the preview. */
   const located = locateReactProject(selectedRoot);
-  const root = located.root;
+  const appRoot = located.nested ? located.relative : '';
+  const workspaceRoot = located.nested ? selectedRoot : located.root;
+  const appDir = appRoot ? path.join(workspaceRoot, ...appRoot.split('/')) : workspaceRoot;
 
-  const pkg = readPackageJson(root);
+  const pkg = readPackageJson(appDir);
   if (!pkg) {
     // It is still possible to import a bare source folder; package.json is
     // optional. Keep going so folders copied from a template work too.
   }
 
-  const walked = walkFiles(root);
+  const walked = walkFiles(workspaceRoot);
   if (!walked.files.length) {
     throw new Error(
-      located.nested
-        ? `The React app in "${located.relative}" did not contain any importable source files.`
+      appRoot
+        ? `The repository did not contain any importable source files (looking at "${appRoot}" for the React app).`
         : 'No React source files were found in that folder.'
     );
   }
 
-  const byPath = new Map(walked.files.map((file) => [file.path, file]));
-  const entry = detectEntry(walked.files, pkg);
+  const appView = appFileView(walked.files, appRoot);
+  if (!appView.files.length) {
+    throw new Error(
+      `The React app in "${appRoot}" did not contain any importable source files.`
+    );
+  }
+  const entry = detectEntry(appView.files, pkg);
   if (!entry) {
     throw new Error(
-      'No React entry point was found. Select the folder that contains src/main.* — for a repo like this, pick the frontend folder (for example, website123).'
+      appRoot
+        ? `No React entry point was found in "${appRoot}". Select the folder that contains src/main.* or add an index.html entry script.`
+        : 'No React entry point was found. Looked for src/main.*, src/index.*, src/App.* and index.html scripts.'
     );
   }
 
-  const entryFile = byPath.get(entry.entryPath);
-  const indexHtml = byPath.get('index.html');
+  const entryFile = appView.byPath.get(entry.entryPath);
+  const indexHtml = appView.byPath.get('index.html');
   const mountId = detectMountId(entryFile.content, indexHtml && indexHtml.content);
-  const reactMajor = detectReactMajor(root, pkg);
+  const reactMajor = detectReactMajor(appDir, pkg);
 
-  let entryPoint = entry.entryPath;
+  let entryPoint = appRoot ? `${appRoot}/${entry.entryPath}` : entry.entryPath;
   const warnings = [...walked.warnings];
   if (located.nested) {
     const others = located.alternatives.length
-      ? ` Other candidates: ${located.alternatives.join(', ')}.`
+      ? ` Other React apps were imported as files: ${located.alternatives.join(', ')}.`
       : '';
     warnings.unshift(
-      `Found the React app in "${located.relative}" and opened that folder.${others}`
+      `Imported the whole repository; Web Studio builds the React app in "${appRoot}".${others}`
     );
   }
   if (entry.needsWrapper) {
-    let wrapperPath = '.pocketdb/entry.jsx';
-    if (byPath.has(wrapperPath)) wrapperPath = '.pocketdb/pocketdb-entry.jsx';
+    let relativeWrapper = '.pocketdb/entry.jsx';
+    if (appView.byPath.has(relativeWrapper)) relativeWrapper = '.pocketdb/pocketdb-entry.jsx';
+    const wrapperPath = appRoot ? `${appRoot}/${relativeWrapper}` : relativeWrapper;
     walked.files.push({
       path: wrapperPath,
       content: wrapperFor(entry.entryPath, mountId, reactMajor),
@@ -506,11 +539,12 @@ function scanReactProjectFolder(folderPath) {
   }
 
   return {
-    name: projectName(pkg, root),
-    description: (pkg && pkg.description) || `Imported from ${root}`,
+    name: projectName(pkg, appDir),
+    description: (pkg && pkg.description) || `Imported from ${workspaceRoot}`,
     entryPoint,
     mountId,
-    sourcePath: root,
+    sourcePath: workspaceRoot,
+    appRoot,
     reactMajor,
     files: walked.files,
     stats: {

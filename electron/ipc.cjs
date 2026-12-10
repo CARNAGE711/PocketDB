@@ -393,7 +393,7 @@ function registerIpc(defaultDataDir) {
     /* -- projects ----------------------------------------------------- */
     'web.projects.list': ({ db }) => getEngine().listWebProjects(db),
     'web.projects.get': ({ db, id }) => getEngine().getWebProject(db, id),
-    'web.projects.create': ({ db, name, description, template, entryPoint, dataCollection, allowWrites, sourcePath, mountId }) =>
+    'web.projects.create': ({ db, name, description, template, entryPoint, dataCollection, allowWrites, sourcePath, appRoot, mountId }) =>
       getEngine().createWebProject(db, {
         name,
         description,
@@ -402,6 +402,7 @@ function registerIpc(defaultDataDir) {
         dataCollection,
         allowWrites,
         sourcePath,
+        appRoot,
         mountId,
       }),
     'web.projects.update': ({ db, id, patch }) => getEngine().updateWebProject(db, id, patch),
@@ -486,6 +487,7 @@ function registerIpc(defaultDataDir) {
           template: project.template,
           dataCollection: project.dataCollection || 'sample-data',
           allowWrites: Boolean(project.allowWrites),
+          appRoot: project.appRoot || '',
           mountId: project.mountId || 'root',
         },
         files: project.files.map((f) => ({ path: f.path, content: f.content, type: f.type })),
@@ -501,6 +503,7 @@ function registerIpc(defaultDataDir) {
         entryPoint: project.entryPoint || 'src/main.jsx',
         dataCollection: project.dataCollection || 'sample-data',
         allowWrites: Boolean(project.allowWrites),
+        appRoot: project.appRoot || '',
         mountId: project.mountId || 'root',
       });
       replaceWebProjectFiles(db, created.id, project.files || []);
@@ -531,6 +534,7 @@ function registerIpc(defaultDataDir) {
         dataCollection: 'sample-data',
         allowWrites: false,
         sourcePath: scan.sourcePath,
+        appRoot: scan.appRoot,
         mountId: scan.mountId,
       });
       replaceWebProjectFiles(db, created.id, scan.files);
@@ -563,6 +567,7 @@ function registerIpc(defaultDataDir) {
           template: project.template,
           dataCollection: project.dataCollection || 'sample-data',
           allowWrites: Boolean(project.allowWrites),
+          appRoot: project.appRoot || '',
         },
         files: project.files.map((f) => ({ path: f.path, content: f.content, type: f.type })),
         exportedAt: new Date().toISOString(),
@@ -600,6 +605,7 @@ function registerIpc(defaultDataDir) {
         entryPoint: project.entryPoint || 'src/main.jsx',
         dataCollection: project.dataCollection || 'sample-data',
         allowWrites: Boolean(project.allowWrites),
+        appRoot: project.appRoot || '',
         mountId: project.mountId || 'root',
       });
       replaceWebProjectFiles(db, created.id, parsed.files || project.files || []);

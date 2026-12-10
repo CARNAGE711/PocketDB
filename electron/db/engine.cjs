@@ -1197,6 +1197,7 @@ class PocketEngine {
     dataCollection = 'sample-data',
     allowWrites = false,
     sourcePath = '',
+    appRoot = '',
     mountId = 'root',
   }) {
     assertValidName(db, 'database');
@@ -1220,6 +1221,12 @@ class PocketEngine {
     // Only folder-imported projects carry a physical source path. It is used
     // by the integrated terminal and by esbuild to resolve local packages.
     if (sourcePath) project.sourcePath = path.resolve(sourcePath);
+    // A repository import keeps the whole repository in `sourcePath` and points
+    // `appRoot` at the subfolder that contains the React app to preview.
+    const normalizedAppRoot = path.posix
+      .normalize(String(appRoot || '').replace(/\\/g, '/'))
+      .replace(/^\.\/+|\/+$/g, '');
+    if (normalizedAppRoot && normalizedAppRoot !== '.') project.appRoot = normalizedAppRoot;
     const store = this.storage.readSidecar(db, this.webProjectsFile(db)) || { projects: [] };
     store.projects = store.projects || [];
     store.projects.push(project);
@@ -1316,6 +1323,7 @@ class PocketEngine {
       entryPoint: src.entryPoint,
       mountId: src.mountId,
       sourcePath: src.sourcePath || '',
+      appRoot: src.appRoot || '',
     });
     // Replace the auto-generated starter files with the source project's files,
     // keeping every other project's files intact.

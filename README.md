@@ -174,6 +174,9 @@ Opening a React folder from disk:
 
 - copies its source/config files into the active PocketDB database (the folder
   is remembered as the project's `sourcePath`);
+- when the picked folder is a repository whose React app lives in a subfolder
+  (for example `website123/` next to `backend/`), imports the whole repository
+  — backend and all — and builds the preview from the nested app (`appRoot`);
 - skips `node_modules`, build output, VCS metadata, lockfiles and `.env*` files;
   binary assets stay on disk and are loaded by the offline bundler;
 - detects the entry point from `package.json` or `index.html`, understands
@@ -182,7 +185,8 @@ Opening a React folder from disk:
 - generates a mount wrapper when the folder only exports a component.
 
 The **Terminal** tab in the output drawer runs commands in the imported
-project's folder (or the data directory for a virtual project):
+repository root (or the data directory for a virtual project), so a repo-level
+`npm run dev` can start the backend and frontend together:
 
 ```bash
 npm run dev

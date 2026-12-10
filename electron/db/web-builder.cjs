@@ -144,16 +144,20 @@ function isFile(filePath) {
  * (no network) and binary assets that were not copied into PocketDB are still
  * available to the compiler.
  */
-function resolveDiskImport(root, importer, request) {
+function resolveDiskImport(root, importer, request, appDir) {
   if (!root) return null;
   const clean = String(request || '');
 
   if (clean.startsWith('/')) {
     const rel = normalizePath(clean);
-    for (const candidate of [
-      path.join(root, 'public', rel),
-      path.join(root, rel),
-    ]) {
+    const bases = [];
+    if (appDir && insideRoot(root, appDir)) {
+      // Vite serves absolute asset paths from the app's public folder.
+      bases.push(path.join(appDir, 'public'), appDir);
+    }
+    bases.push(path.join(root, 'public'), root);
+    for (const base of bases) {
+      const candidate = path.join(base, rel);
       if (insideRoot(root, candidate) && isFile(candidate)) return candidate;
     }
     return null;
@@ -171,8 +175,8 @@ function resolveDiskImport(root, importer, request) {
   return null;
 }
 
-/** Vite-style aliases handled offline: @/ and ~/ both point at src/. */
-function resolveAlias(byPath, importer, request, aliases = []) {
+/** Vite-style aliases handled offline: @/ and ~/ both point at the app's src/. */
+function resolveAlias(byPath, importer, request, aliases = [], srcPrefix = 'src') {
   for (const alias of aliases) {
     let target = null;
     if (alias.wildcard) {
@@ -194,7 +198,7 @@ function resolveAlias(byPath, importer, request, aliases = []) {
   }
 
   if (!request.startsWith('@/') && !request.startsWith('~/')) return null;
-  const base = normalizePath(`src/${request.slice(2)}`);
+  const base = normalizePath(`${srcPrefix}/${request.slice(2)}`);
   if (byPath[base]) return base;
   for (const ext of RESOLVE_EXTENSIONS) {
     if (byPath[base + ext]) return base + ext;
@@ -263,10 +267,11 @@ function parseJsonLoose(text) {
  * Read TypeScript/JavaScript path aliases ("@ui/*": ["src/ui/*"]). Vite and
  * CRA projects often rely on these, so the offline compiler honors them too.
  */
-function readProjectAliases(byPath) {
+function readProjectAliases(byPath, appRoot = '') {
   const aliases = [];
+  const configPrefix = appRoot ? `${appRoot}/` : '';
   for (const name of ['tsconfig.json', 'jsconfig.json', 'tsconfig.app.json']) {
-    const file = byPath[name];
+    const file = byPath[`${configPrefix}${name}`];
     if (!file) continue;
     let config;
     try {
@@ -283,13 +288,21 @@ function readProjectAliases(byPath) {
       if (!first) continue;
       if (pattern.endsWith('/*')) {
         const prefix = pattern.slice(0, -1);
-        const target = normalizePath(path.posix.join(baseUrl, first.replace(/\*$/, '')));
+        const target = normalizePath(
+          path.posix.join(configPrefix, baseUrl, first.replace(/\*$/, ''))
+        );
         if (prefix && target) aliases.push({ prefix, target: `${target}/`, wildcard: true });
       } else {
-        const target = normalizePath(path.posix.join(baseUrl, first));
+        const target = normalizePath(path.posix.join(configPrefix, baseUrl, first));
         if (pattern && target) aliases.push({ prefix: pattern, target, wildcard: false });
       }
     }
+  }
+  if (appRoot) {
+    // The conventional fallbacks must point inside the nested app, not at the
+    // repository root next to its backend.
+    aliases.push({ prefix: '@/', target: `${appRoot}/src/`, wildcard: true });
+    aliases.push({ prefix: '~/', target: `${appRoot}/src/`, wildcard: true });
   }
   // Longest prefix first so "@ui/icons" wins over "@ui".
   aliases.sort((a, b) => b.prefix.length - a.prefix.length);
@@ -462,10 +475,26 @@ async function buildWebProject({ project, files }) {
   const sourcePath = project.sourcePath && fs.existsSync(project.sourcePath)
     ? path.resolve(project.sourcePath)
     : null;
+  /* Folder imports may contain a whole repository with the React app nested in
+     a subfolder. Build from that app folder while `sourcePath` stays the
+     repository root used by the terminal and the file explorer. */
+  const appRoot = normalizePath(project.appRoot || '').replace(/^\/+|\/+$/g, '');
+  let appDir = sourcePath;
+  if (sourcePath && appRoot) {
+    const candidate = path.resolve(sourcePath, ...appRoot.split('/'));
+    if (insideRoot(sourcePath, candidate)) appDir = candidate;
+  }
+  const inApp = (filePath) =>
+    !appRoot || filePath === appRoot || filePath.startsWith(`${appRoot}/`);
+
   const diskReact = Boolean(
-    sourcePath &&
-    fs.existsSync(path.join(sourcePath, 'node_modules', 'react', 'package.json')) &&
-    fs.existsSync(path.join(sourcePath, 'node_modules', 'react-dom', 'package.json'))
+    appDir &&
+    fs.existsSync(path.join(appDir, 'node_modules', 'react', 'package.json')) &&
+    fs.existsSync(path.join(appDir, 'node_modules', 'react-dom', 'package.json'))
+  );
+  const diskModules = Boolean(
+    (appDir && fs.existsSync(path.join(appDir, 'node_modules'))) ||
+    (sourcePath && fs.existsSync(path.join(sourcePath, 'node_modules')))
   );
   const mountId = /^[A-Za-z0-9_-]{1,64}$/.test(project.mountId || '') ? project.mountId : 'root';
 
@@ -495,7 +524,7 @@ async function buildWebProject({ project, files }) {
     pushStep('load', 'error', message, Date.now() - loadStart, errors);
     return finish(false);
   }
-  const projectAliases = readProjectAliases(byPath);
+  const projectAliases = readProjectAliases(byPath, appRoot);
   pushStep('load', 'ok', `Loaded ${Object.keys(byPath).length} file(s) from the database.`, Date.now() - loadStart);
 
   let esbuild;
@@ -510,8 +539,10 @@ async function buildWebProject({ project, files }) {
 
   /* 2) Transpile every source file (fast syntax check) --------------- */
   const transpileStart = Date.now();
+  /* Only syntax-check the React app's own source. Repository siblings such as
+     an Express backend are imported for editing but are not part of the bundle. */
   const sourceFiles = Object.values(byPath).filter((f) =>
-    ['jsx', 'tsx', 'ts', 'js'].includes(loaderFor(f.path))
+    inApp(f.path) && ['jsx', 'tsx', 'ts', 'js'].includes(loaderFor(f.path))
   );
   const transpileErrors = [];
   for (const file of sourceFiles) {
@@ -668,7 +699,13 @@ async function buildWebProject({ project, files }) {
         // by esbuild itself. Only virtual PocketDB files need our resolver.
         if (args.importer && path.isAbsolute(args.importer)) return null;
 
-        const alias = resolveAlias(byPath, args.importer, args.path, projectAliases);
+        const alias = resolveAlias(
+          byPath,
+          args.importer,
+          args.path,
+          projectAliases,
+          appRoot ? `${appRoot}/src` : 'src'
+        );
         if (alias) {
           if (alias.endsWith('.css')) importedCss.add(alias);
           return { path: alias, namespace: 'pocketdb-file' };
@@ -684,7 +721,7 @@ async function buildWebProject({ project, files }) {
           }
           // Binary assets skipped during import (images, fonts, media) still
           // live in the source folder and can be loaded from disk.
-          const disk = resolveDiskImport(sourcePath, args.importer, args.path);
+          const disk = resolveDiskImport(sourcePath, args.importer, args.path, appDir);
           if (disk) return { path: disk };
           return {
             errors: [{
@@ -700,7 +737,7 @@ async function buildWebProject({ project, files }) {
           if (direct) return { path: direct.path, namespace: 'pocketdb-file' };
         }
 
-        if (diskReact || (sourcePath && fs.existsSync(path.join(sourcePath, 'node_modules')))) {
+        if (diskReact || diskModules) {
           // Default esbuild resolution finds packages in the imported
           // project's node_modules, entirely from local disk.
           return null;
@@ -804,7 +841,9 @@ async function buildWebProject({ project, files }) {
   }
 
   const cssChunks = [];
-  const cssFiles = Object.values(byPath).filter((f) => f.path.endsWith('.css'));
+  const cssFiles = Object.values(byPath).filter(
+    (f) => f.path.endsWith('.css') && inApp(f.path)
+  );
   for (const file of cssFiles) {
     if (importedCss.has(file.path)) continue; // already emitted by esbuild
     try {
@@ -885,6 +924,7 @@ ${runtime.reactDom ? `<script>${safeScript(runtime.reactDom)}</script>` : ''}
       files: Object.keys(byPath).length,
       runtime: diskReact ? 'project node_modules' : 'bundled React',
       sourcePath: sourcePath || '',
+      appRoot: appRoot || '',
     },
   });
 }

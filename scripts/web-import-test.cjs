@@ -109,22 +109,46 @@ function makeNestedRepoSample(root) {
     name: 'api',
     dependencies: { express: '^4.19.2' },
   }, null, 2));
-  write(root, 'backend/src/main.js', `const express = require('express');\n`);
+  write(root, 'backend/src/main.js', `const express = require('express');\nconst BACKEND_ONLY_MARKER = 'BACKEND_SHOULD_NOT_BUNDLE';\nmodule.exports = { express, BACKEND_ONLY_MARKER };\n`);
   write(root, 'client/package.json', JSON.stringify({
     name: 'nested-store',
     private: true,
     dependencies: { react: '^19.0.0', 'react-dom': '^19.0.0' },
   }, null, 2));
+  write(root, 'client/tsconfig.json', `{
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": { "@ui/*": ["src/components/*"] },
+  },
+}
+`);
   write(root, 'client/index.html', '<!doctype html><div id="root"></div><script type="module" src="/src/main.jsx"></script>');
   write(root, 'client/src/main.jsx', `import React from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.jsx';
 createRoot(document.getElementById('root')).render(<App />);
 `);
-  write(root, 'client/src/App.jsx', `export default function App() {
-  return <h1>NESTED_REPO_APP_OK</h1>;
+  write(root, 'client/src/App.jsx', `import Badge from '@/components/Badge';
+import Extra from '@ui/Extra';
+import { marker } from 'nested-lib';
+export default function App() {
+  return <div><h1>NESTED_REPO_APP_OK</h1><Badge /><Extra /><em>{marker}</em></div>;
 }
 `);
+  write(root, 'client/src/components/Badge.jsx', `export default function Badge() {
+  return <span>NESTED_ALIAS_OK</span>;
+}
+`);
+  write(root, 'client/src/components/Extra.jsx', `export default function Extra() {
+  return <span>NESTED_TSCONFIG_ALIAS_OK</span>;
+}
+`);
+  write(root, 'client/node_modules/nested-lib/package.json', JSON.stringify({
+    name: 'nested-lib',
+    version: '1.0.0',
+    main: 'index.js',
+  }, null, 2));
+  write(root, 'client/node_modules/nested-lib/index.js', `export const marker = 'NESTED_LIB_OK';\n`);
   write(root, 'client/src/styles.css', '.nested{color:#14b8a6;}');
 }
 
@@ -168,6 +192,7 @@ function importIntoEngine(engine, db, scan) {
     template: 'imported',
     entryPoint: scan.entryPoint,
     sourcePath: scan.sourcePath,
+    appRoot: scan.appRoot,
     mountId: scan.mountId,
   });
   engine.replaceWebProjectFiles(db, project.id, scan.files);
@@ -221,18 +246,23 @@ function build(engine, db, projectId) {
   const nestedRepo = path.join(tmp, 'nested-repo');
   makeNestedRepoSample(nestedRepo);
   const nestedScan = scanReactProjectFolder(nestedRepo);
+  const nestedRepoAbs = path.resolve(nestedRepo);
   ok('repo root finds a nested React app', nestedScan.name === 'nested-store', nestedScan.name);
-  ok(
-    'nested app source path is used',
-    nestedScan.sourcePath === path.join(path.resolve(nestedRepo), 'client'),
-    nestedScan.sourcePath
-  );
+  ok('repo import keeps the repository root', nestedScan.sourcePath === nestedRepoAbs, nestedScan.sourcePath);
+  ok('repo import records the app subfolder', nestedScan.appRoot === 'client', nestedScan.appRoot);
+  ok('nested entry point is repository-relative', nestedScan.entryPoint === 'client/src/main.jsx', nestedScan.entryPoint);
   ok('nested import warns which folder was used', nestedScan.warnings.some((w) => w.includes('client')));
-  ok('nested search ignores the backend', !nestedScan.files.some((f) => f.path.startsWith('backend/')));
+  ok('nested import includes the backend files', nestedScan.files.some((f) => f.path === 'backend/src/main.js'));
+  ok('nested app keeps source paths repository-relative', nestedScan.files.some((f) => f.path === 'client/src/App.jsx'));
   const nestedProject = importIntoEngine(engine, 'imp', nestedScan);
+  ok('imported repo keeps appRoot', nestedProject.appRoot === 'client', nestedProject.appRoot);
   const nestedBuild = await build(engine, 'imp', nestedProject.id);
   ok('nested repo app builds', nestedBuild.ok, JSON.stringify(nestedBuild.errors));
   ok('nested repo app renders', nestedBuild.html.includes('NESTED_REPO_APP_OK'));
+  ok('nested app @/ alias resolves inside the app', nestedBuild.html.includes('NESTED_ALIAS_OK'));
+  ok('nested app tsconfig alias uses the app base', nestedBuild.html.includes('NESTED_TSCONFIG_ALIAS_OK'));
+  ok('nested app resolves its own node_modules', nestedBuild.html.includes('NESTED_LIB_OK'));
+  ok('nested build does not bundle the backend', !nestedBuild.html.includes('BACKEND_SHOULD_NOT_BUNDLE'));
 
   /* ---- component-only folder gets a generated mount wrapper ---- */
   const wrapperDir = path.join(tmp, 'wrapper');
