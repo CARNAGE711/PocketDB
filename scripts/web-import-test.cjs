@@ -97,6 +97,37 @@ function makeWrapperSample(root) {
   write(root, 'src/app.css', '.only-app{font-weight:600;}');
 }
 
+function makeNestedRepoSample(root) {
+  write(root, 'package.json', JSON.stringify({
+    name: 'semester-project',
+    private: true,
+    scripts: { dev: 'concurrently "cd backend && npm run dev" "cd client && npm run dev"' },
+    devDependencies: { concurrently: '^9.1.2' },
+  }, null, 2));
+  write(root, 'README.md', '# semester project\n');
+  write(root, 'backend/package.json', JSON.stringify({
+    name: 'api',
+    dependencies: { express: '^4.19.2' },
+  }, null, 2));
+  write(root, 'backend/src/main.js', `const express = require('express');\n`);
+  write(root, 'client/package.json', JSON.stringify({
+    name: 'nested-store',
+    private: true,
+    dependencies: { react: '^19.0.0', 'react-dom': '^19.0.0' },
+  }, null, 2));
+  write(root, 'client/index.html', '<!doctype html><div id="root"></div><script type="module" src="/src/main.jsx"></script>');
+  write(root, 'client/src/main.jsx', `import React from 'react';
+import { createRoot } from 'react-dom/client';
+import App from './App.jsx';
+createRoot(document.getElementById('root')).render(<App />);
+`);
+  write(root, 'client/src/App.jsx', `export default function App() {
+  return <h1>NESTED_REPO_APP_OK</h1>;
+}
+`);
+  write(root, 'client/src/styles.css', '.nested{color:#14b8a6;}');
+}
+
 function makeDiskDepsSample(root) {
   write(root, 'package.json', JSON.stringify({
     name: 'disk-deps',
@@ -185,6 +216,23 @@ function build(engine, db, projectId) {
   ok('mount id is used in the preview', built.html.includes('<div id="app"></div>'));
   ok('SVG import is inlined', built.html.includes('data:image/svg+xml'));
   ok('virtual React runtime is used without node_modules', built.details.runtime === 'bundled React');
+
+  /* ---- repo root with the React app nested one level down ---- */
+  const nestedRepo = path.join(tmp, 'nested-repo');
+  makeNestedRepoSample(nestedRepo);
+  const nestedScan = scanReactProjectFolder(nestedRepo);
+  ok('repo root finds a nested React app', nestedScan.name === 'nested-store', nestedScan.name);
+  ok(
+    'nested app source path is used',
+    nestedScan.sourcePath === path.join(path.resolve(nestedRepo), 'client'),
+    nestedScan.sourcePath
+  );
+  ok('nested import warns which folder was used', nestedScan.warnings.some((w) => w.includes('client')));
+  ok('nested search ignores the backend', !nestedScan.files.some((f) => f.path.startsWith('backend/')));
+  const nestedProject = importIntoEngine(engine, 'imp', nestedScan);
+  const nestedBuild = await build(engine, 'imp', nestedProject.id);
+  ok('nested repo app builds', nestedBuild.ok, JSON.stringify(nestedBuild.errors));
+  ok('nested repo app renders', nestedBuild.html.includes('NESTED_REPO_APP_OK'));
 
   /* ---- component-only folder gets a generated mount wrapper ---- */
   const wrapperDir = path.join(tmp, 'wrapper');

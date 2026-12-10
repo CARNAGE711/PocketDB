@@ -14,17 +14,31 @@ const PORT = 9333;
 const dataDir = path.join(os.tmpdir(), 'pocketdb-ui-' + Date.now());
 const uri = 'pocketdb:///' + dataDir.replace(/\\/g, '/');
 
-/* A real React project folder, imported through the folder-picker IPC path. */
+/* A real repo root whose React app lives in a nested client/ folder. This
+ * exercises the same layout users hit when they pick the repo root. */
 const importDir = path.join(os.tmpdir(), 'pocketdb-ui-react-' + Date.now());
-fs.mkdirSync(path.join(importDir, 'src', 'components'), { recursive: true });
+const appDir = path.join(importDir, 'client');
+fs.mkdirSync(path.join(appDir, 'src', 'components'), { recursive: true });
+fs.mkdirSync(path.join(importDir, 'backend', 'src'), { recursive: true });
 fs.writeFileSync(path.join(importDir, 'package.json'), JSON.stringify({
+  name: 'ui-smoke-repo',
+  private: true,
+  scripts: { dev: 'cd client && npm run dev' },
+}, null, 2));
+fs.writeFileSync(path.join(importDir, 'backend', 'package.json'), JSON.stringify({
+  name: 'ui-smoke-api',
+  private: true,
+  dependencies: { express: '^4.19.2' },
+}, null, 2));
+fs.writeFileSync(path.join(importDir, 'backend', 'src', 'main.js'), `require('express')();\n`);
+fs.writeFileSync(path.join(appDir, 'package.json'), JSON.stringify({
   name: 'ui-folder-app',
   private: true,
   description: 'UI smoke imported React folder',
   dependencies: { react: '^18.3.1', 'react-dom': '^18.3.1' },
 }, null, 2));
-fs.writeFileSync(path.join(importDir, 'index.html'), '<!doctype html><html><head><meta charset="utf-8"><title>UI folder app</title></head><body><div id="app"></div><script type="module" src="/src/main.jsx"></script></body></html>');
-fs.writeFileSync(path.join(importDir, 'src', 'main.jsx'), `import React from 'react';
+fs.writeFileSync(path.join(appDir, 'index.html'), '<!doctype html><html><head><meta charset="utf-8"><title>UI folder app</title></head><body><div id="app"></div><script type="module" src="/src/main.jsx"></script></body></html>');
+fs.writeFileSync(path.join(appDir, 'src', 'main.jsx'), `import React from 'react';
 import { createRoot } from 'react-dom/client';
 import App from '@/App';
 import './styles.css';
@@ -32,16 +46,16 @@ createRoot(document.getElementById('app')).render(
   <React.StrictMode><App /></React.StrictMode>
 );
 `);
-fs.writeFileSync(path.join(importDir, 'src', 'App.jsx'), `import Badge from './components/Badge';
+fs.writeFileSync(path.join(appDir, 'src', 'App.jsx'), `import Badge from './components/Badge';
 export default function App() {
   return <main className="folder-shell"><h1>FOLDER_IMPORT_BUILD_OK</h1><Badge /></main>;
 }
 `);
-fs.writeFileSync(path.join(importDir, 'src', 'components', 'Badge.jsx'), `export default function Badge() {
+fs.writeFileSync(path.join(appDir, 'src', 'components', 'Badge.jsx'), `export default function Badge() {
   return <span className="folder-badge">Imported from disk</span>;
 }
 `);
-fs.writeFileSync(path.join(importDir, 'src', 'styles.css'), '.folder-shell{min-height:100vh;padding:24px;background:#0b0f14;color:#e6e9ef;font-family:system-ui}.folder-badge{color:#34d399}');
+fs.writeFileSync(path.join(appDir, 'src', 'styles.css'), '.folder-shell{min-height:100vh;padding:24px;background:#0b0f14;color:#e6e9ef;font-family:system-ui}.folder-badge{color:#34d399}');
 fs.writeFileSync(path.join(importDir, '.env'), 'MUST_NOT_BE_IMPORTED=1\n');
 
 /* seed the data directory */
@@ -575,8 +589,16 @@ async function target() {
   assert.strictEqual(importResult.data.canceled, false, 'folder import was not canceled');
   assert.strictEqual(importResult.data.project.name, 'ui-folder-app', 'folder project name');
   assert.ok(importResult.data.stats.files >= 5, 'folder files imported');
-  assert.ok(importResult.data.project.sourcePath.toLowerCase().endsWith(path.basename(importDir).toLowerCase()), 'folder source path recorded');
-  ok('IPC imports a React project folder and keeps its source path');
+  assert.strictEqual(
+    importResult.data.project.sourcePath.toLowerCase(),
+    appDir.toLowerCase(),
+    'nested app source path recorded'
+  );
+  assert.ok(
+    (importResult.data.warnings || []).some((warning) => warning.includes('client')),
+    'nested app location reported'
+  );
+  ok('IPC imports a repo root and opens the nested React app');
 
   /* Remount Web Studio so the projects list reloads, then auto-open the newest project. */
   assert.ok(await clickAria('Close Web Studio'), 'close studio before folder reopen');

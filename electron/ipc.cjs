@@ -64,6 +64,16 @@ function toCsv(documents) {
 }
 
 function registerIpc(defaultDataDir) {
+  /**
+   * Native dialogs should be owned by the app window. A parentless dialog can
+   * open behind the window on Windows and appear as if the button did nothing.
+   */
+  const dialogParent = () => {
+    const focused = BrowserWindow.getFocusedWindow();
+    if (focused && !focused.isDestroyed()) return focused;
+    return BrowserWindow.getAllWindows().find((win) => !win.isDestroyed());
+  };
+
   // Saved connections live next to the app's user data (shared with VS Code).
   const connections = new ConnectionsStore(
     path.join(app.getPath('userData'), 'pocketdb-connections.json')
@@ -492,10 +502,14 @@ function registerIpc(defaultDataDir) {
     'web.project.importFolder': async ({ db, path: folderPath } = {}) => {
       let selected = folderPath ? String(folderPath) : '';
       if (!selected) {
-        const res = await dialog.showOpenDialog({
+        const options = {
           title: 'Open a React project folder',
           properties: ['openDirectory'],
-        });
+        };
+        const parent = dialogParent();
+        const res = parent
+          ? await dialog.showOpenDialog(parent, options)
+          : await dialog.showOpenDialog(options);
         if (res.canceled || res.filePaths.length === 0) return { canceled: true };
         selected = res.filePaths[0];
       }

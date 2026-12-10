@@ -47,6 +47,9 @@ const ENTRY_CANDIDATES = [
   'App.tsx', 'App.jsx', 'App.ts', 'App.js',
 ];
 
+const VITE_CONFIGS = ['vite.config.js', 'vite.config.ts', 'vite.config.mjs', 'vite.config.cjs'];
+const MAX_PROJECT_SEARCH_DEPTH = 3;
+
 const TYPE_BY_EXT = {
   '.js': 'js', '.mjs': 'js', '.cjs': 'js', '.jsx': 'jsx',
   '.ts': 'ts', '.tsx': 'tsx', '.css': 'css', '.html': 'html', '.htm': 'html',
@@ -81,6 +84,128 @@ function readPackageJson(folderPath) {
   } catch {
     return null;
   }
+}
+
+function hasReactDependency(pkg) {
+  return Boolean(
+    pkg &&
+    ((pkg.dependencies && pkg.dependencies.react) ||
+      (pkg.devDependencies && pkg.devDependencies.react))
+  );
+}
+
+/** The first conventional entry file that exists directly in `dir`. */
+function entryFileIn(dir) {
+  for (const candidate of ENTRY_CANDIDATES) {
+    try {
+      if (fs.statSync(path.join(dir, candidate)).isFile()) return candidate;
+    } catch {
+      /* not here */
+    }
+  }
+  return null;
+}
+
+function isDirectory(target) {
+  try {
+    return fs.statSync(target).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Find the React app inside a repository/monorepo folder.
+ *
+ * Users commonly pick a repo root where the app lives one level down
+ * (`client/`, `frontend/`, `website123/`, ...). Import that folder instead of
+ * failing with "no entry point" and importing unrelated backend code.
+ */
+function findNestedReactProject(selectedRoot) {
+  const candidates = [];
+  const queue = [{ dir: selectedRoot, depth: 0, relative: '' }];
+  while (queue.length) {
+    const current = queue.shift();
+    if (current.depth >= MAX_PROJECT_SEARCH_DEPTH) continue;
+
+    let entries;
+    try {
+      entries = fs.readdirSync(current.dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    for (const dirent of entries) {
+      if (!dirent.isDirectory() || dirent.isSymbolicLink()) continue;
+      if (dirent.name.startsWith('.') || IGNORE_DIRS.has(dirent.name.toLowerCase())) continue;
+
+      const dir = path.join(current.dir, dirent.name);
+      const relative = current.relative ? `${current.relative}/${dirent.name}` : dirent.name;
+      const pkg = readPackageJson(dir);
+      const reactDep = hasReactDependency(pkg);
+      const entry = entryFileIn(dir);
+      const hasIndex = fs.existsSync(path.join(dir, 'index.html'));
+      const hasVite = VITE_CONFIGS.some((name) => fs.existsSync(path.join(dir, name)));
+      const hasSrc = isDirectory(path.join(dir, 'src'));
+
+      // A nested entry file is only convincing when the folder also looks
+      // like a web app. This avoids importing a backend's src/main.js.
+      const eligible = Boolean(
+        (entry && (reactDep || hasIndex || hasVite)) ||
+        (reactDep && hasSrc)
+      );
+      if (eligible) {
+        candidates.push({
+          root: dir,
+          relative,
+          depth: current.depth + 1,
+          reactDep,
+          entry: Boolean(entry),
+        });
+      }
+
+      queue.push({ dir, depth: current.depth + 1, relative });
+    }
+  }
+
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) =>
+    Number(b.reactDep) - Number(a.reactDep) ||
+    Number(b.entry) - Number(a.entry) ||
+    a.depth - b.depth ||
+    a.relative.localeCompare(b.relative)
+  );
+  const best = candidates[0];
+  return {
+    root: best.root,
+    relative: best.relative,
+    nested: true,
+    alternatives: candidates.slice(1).map((candidate) => candidate.relative),
+  };
+}
+
+/** Decide whether the picked folder is the app or a repo containing it. */
+function locateReactProject(selectedRoot) {
+  const pkg = readPackageJson(selectedRoot);
+  const hasSrc = isDirectory(path.join(selectedRoot, 'src'));
+  const hasIndex = fs.existsSync(path.join(selectedRoot, 'index.html'));
+  const hasVite = VITE_CONFIGS.some((name) => fs.existsSync(path.join(selectedRoot, name)));
+
+  if (
+    entryFileIn(selectedRoot) ||
+    hasIndex ||
+    (hasReactDependency(pkg) && hasSrc) ||
+    (hasVite && hasSrc)
+  ) {
+    return { root: selectedRoot, relative: '', nested: false, alternatives: [] };
+  }
+
+  return findNestedReactProject(selectedRoot) || {
+    root: selectedRoot,
+    relative: '',
+    nested: false,
+    alternatives: [],
+  };
 }
 
 function semverMajor(value) {
@@ -313,14 +438,20 @@ function projectName(pkg, root) {
  * }}
  */
 function scanReactProjectFolder(folderPath) {
-  const root = path.resolve(String(folderPath || ''));
+  const selectedRoot = path.resolve(String(folderPath || ''));
   let stat;
   try {
-    stat = fs.statSync(root);
+    stat = fs.statSync(selectedRoot);
   } catch {
     throw new Error('That folder could not be opened.');
   }
   if (!stat.isDirectory()) throw new Error('Choose a project folder, not a file.');
+
+  /* A picked repository often contains the app in a subdirectory. Import the
+     app folder itself so sourcePath, node_modules and the terminal all point
+     at the right place. */
+  const located = locateReactProject(selectedRoot);
+  const root = located.root;
 
   const pkg = readPackageJson(root);
   if (!pkg) {
@@ -330,14 +461,18 @@ function scanReactProjectFolder(folderPath) {
 
   const walked = walkFiles(root);
   if (!walked.files.length) {
-    throw new Error('No React source files were found in that folder.');
+    throw new Error(
+      located.nested
+        ? `The React app in "${located.relative}" did not contain any importable source files.`
+        : 'No React source files were found in that folder.'
+    );
   }
 
   const byPath = new Map(walked.files.map((file) => [file.path, file]));
   const entry = detectEntry(walked.files, pkg);
   if (!entry) {
     throw new Error(
-      'No React entry point was found. Looked for src/main.*, src/index.*, src/App.* and index.html scripts.'
+      'No React entry point was found. Select the folder that contains src/main.* — for a repo like this, pick the frontend folder (for example, website123).'
     );
   }
 
@@ -348,6 +483,14 @@ function scanReactProjectFolder(folderPath) {
 
   let entryPoint = entry.entryPath;
   const warnings = [...walked.warnings];
+  if (located.nested) {
+    const others = located.alternatives.length
+      ? ` Other candidates: ${located.alternatives.join(', ')}.`
+      : '';
+    warnings.unshift(
+      `Found the React app in "${located.relative}" and opened that folder.${others}`
+    );
+  }
   if (entry.needsWrapper) {
     let wrapperPath = '.pocketdb/entry.jsx';
     if (byPath.has(wrapperPath)) wrapperPath = '.pocketdb/pocketdb-entry.jsx';
