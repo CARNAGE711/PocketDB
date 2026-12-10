@@ -17,7 +17,9 @@ export default function CommandPalette({ open, onClose, items }) {
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
     if (!needle) return items;
-    return items.filter((it) => `${it.label} ${it.group}`.toLowerCase().includes(needle));
+    return items.filter((it) =>
+      `${it.label} ${it.group} ${it.keywords || ''}`.toLowerCase().includes(needle)
+    );
   }, [items, q]);
 
   useEffect(() => {

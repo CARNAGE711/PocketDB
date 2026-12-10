@@ -316,6 +316,17 @@ export default function App() {
     [openWebStudio]
   );
 
+  /* connect and land on the binary files vault */
+  const handleLaunchpadFiles = useCallback(
+    async ({ info, conn }) => {
+      setConnState({ info, conn });
+      setConnectError(null);
+      await afterConnect();
+      setSurface('files');
+    },
+    [afterConnect]
+  );
+
   /** Back to the launchpad to switch data directory. */
   const handleDisconnect = useCallback(() => {
     setConnectError(null);
@@ -810,8 +821,10 @@ export default function App() {
       <Launchpad
         initialUri={connectDefaults.defaultUri}
         initialError={connectError}
+        appVersion={appVersion}
         onConnected={handleConnected}
         onWebStudio={handleWebStudio}
+        onOpenFiles={handleLaunchpadFiles}
       />
     );
   }

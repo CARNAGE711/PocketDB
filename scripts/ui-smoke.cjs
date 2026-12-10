@@ -233,6 +233,53 @@ async function target() {
   assert.strictEqual(setUriAgain, uri, 'URI restored after studio round-trip');
   ok('launchpad opens Web Studio and returns cleanly');
 
+  /* Launchpad chrome: workspace rail, offline footer, Ctrl+K palette and settings. */
+  const railItems = await evalJs(`(() => {
+    const nav = document.querySelector('nav[aria-label="Workspace"]');
+    if (!nav) return null;
+    return [...nav.querySelectorAll('button')].map((b) => b.textContent.trim());
+  })()`);
+  assert.ok(Array.isArray(railItems), 'workspace rail present');
+  for (const label of ['Connections', 'Web Studio', 'Local Files', 'Settings']) {
+    assert.ok(railItems.some((item) => item.includes(label)), `rail item ${label}`);
+  }
+  assert.ok((await bodyText()).includes('Offline · ndjson · v'), 'offline status footer');
+  ok('launchpad shows the workspace rail and offline status footer');
+
+  await evalJs(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }))`);
+  await waitForEval(
+    `Boolean(document.querySelector('input[placeholder="Type a command or search…"]'))`,
+    'launchpad command palette'
+  );
+  text = await bodyText();
+  assert.ok(text.includes('New connection') && text.includes('Open Web Studio'), 'palette lists launchpad actions');
+  await evalJs(`(() => {
+    const input = document.querySelector('input[placeholder="Type a command or search…"]');
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+    setter.call(input, 'settings');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await waitForEval(
+    `(() => {
+      const actions = [...document.querySelectorAll('button')]
+        .map((b) => b.textContent.trim())
+        .filter((t) => t && !t.includes('navigate'));
+      return actions.some((t) => t.includes('Workspace settings')) && !actions.some((t) => t.includes('Open Local Files'));
+    })()`,
+    'palette search filter'
+  );
+  assert.ok(await evalJs(`(() => {
+    const item = [...document.querySelectorAll('button')].find((b) => b.textContent.includes('Workspace settings'));
+    if (!item) return false;
+    item.click();
+    return true;
+  })()`), 'palette settings action');
+  text = await waitFor('AES-256-GCM', 'workspace settings modal');
+  assert.ok(text.includes('Workspace settings') && text.includes('NDJSON files') && text.includes('Alt'), 'settings facts and shortcuts');
+  assert.ok(await clickAria('Close'), 'settings close button');
+  await waitForEval(`!document.body.innerText.includes('AES-256-GCM')`, 'settings modal closed');
+  ok('launchpad Ctrl+K palette filters and opens workspace settings');
+
   const clicked = await clickText('Connect');
   assert.ok(clicked, 'Connect button present');
   try {
