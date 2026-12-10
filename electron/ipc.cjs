@@ -490,7 +490,12 @@ function registerIpc(defaultDataDir) {
           appRoot: project.appRoot || '',
           mountId: project.mountId || 'root',
         },
-        files: project.files.map((f) => ({ path: f.path, content: f.content, type: f.type })),
+        files: project.files.map((f) => ({
+          path: f.path,
+          content: f.content,
+          type: f.type,
+          ...(f.binary ? { binary: true, size: f.size } : {}),
+        })),
         exportedAt: new Date().toISOString(),
       };
     },
@@ -569,7 +574,12 @@ function registerIpc(defaultDataDir) {
           allowWrites: Boolean(project.allowWrites),
           appRoot: project.appRoot || '',
         },
-        files: project.files.map((f) => ({ path: f.path, content: f.content, type: f.type })),
+        files: project.files.map((f) => ({
+          path: f.path,
+          content: f.content,
+          type: f.type,
+          ...(f.binary ? { binary: true, size: f.size } : {}),
+        })),
         exportedAt: new Date().toISOString(),
       };
       const safeName = project.name.replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '') || 'web-project';

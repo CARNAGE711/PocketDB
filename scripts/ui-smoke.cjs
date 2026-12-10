@@ -31,6 +31,8 @@ fs.writeFileSync(path.join(importDir, 'backend', 'package.json'), JSON.stringify
   dependencies: { express: '^4.19.2' },
 }, null, 2));
 fs.writeFileSync(path.join(importDir, 'backend', 'src', 'main.js'), `require('express')();\n`);
+fs.writeFileSync(path.join(importDir, 'backend', '.env'), 'MONGO_URI=mongodb://localhost/ui-smoke\n');
+fs.writeFileSync(path.join(importDir, 'backend', 'package-lock.json'), '{ "lockfileVersion": 3 }\n');
 fs.writeFileSync(path.join(appDir, 'package.json'), JSON.stringify({
   name: 'ui-folder-app',
   private: true,
@@ -56,7 +58,10 @@ fs.writeFileSync(path.join(appDir, 'src', 'components', 'Badge.jsx'), `export de
 }
 `);
 fs.writeFileSync(path.join(appDir, 'src', 'styles.css'), '.folder-shell{min-height:100vh;padding:24px;background:#0b0f14;color:#e6e9ef;font-family:system-ui}.folder-badge{color:#34d399}');
-fs.writeFileSync(path.join(importDir, '.env'), 'MUST_NOT_BE_IMPORTED=1\n');
+fs.mkdirSync(path.join(appDir, 'public'), { recursive: true });
+fs.writeFileSync(path.join(appDir, 'public', 'hero.webp'), Buffer.from([0x52, 0x49, 0x46, 0x46, 0x00, 0x01, 0x02, 0x03]));
+fs.writeFileSync(path.join(appDir, '.gitignore'), 'node_modules/\ndist/\n');
+fs.writeFileSync(path.join(importDir, '.env'), 'SMOKE_ENV_LOCAL=1\n');
 
 /* seed the data directory */
 const seed = new PocketEngine(dataDir);
@@ -605,10 +610,26 @@ async function target() {
     'backend files imported'
   );
   assert.ok(
+    importResult.data.project.files.some(
+      (file) => file.path === 'backend/.env' && file.content.includes('MONGO_URI')
+    ),
+    'backend env imported'
+  );
+  assert.ok(
+    importResult.data.project.files.some((file) => file.path === 'backend/package-lock.json'),
+    'backend lockfile imported'
+  );
+  assert.ok(
+    importResult.data.project.files.some(
+      (file) => file.path === 'client/public/hero.webp' && file.binary === true
+    ),
+    'binary asset listed'
+  );
+  assert.ok(
     (importResult.data.warnings || []).some((warning) => warning.includes('client')),
     'nested app location reported'
   );
-  ok('IPC imports a repo root with backend files and opens the nested React app');
+  ok('IPC imports a repo root with backend files, env and binary assets');
 
   /* Remount Web Studio so the projects list reloads, then auto-open the newest project. */
   assert.ok(await clickAria('Close Web Studio'), 'close studio before folder reopen');
@@ -616,6 +637,8 @@ async function target() {
   assert.ok(await clickAria('Open Web Studio'), 'reopen studio for folder project');
   text = await waitFor('ui-folder-app', 'imported folder project opened', 20000);
   assert.ok(text.includes('index.html') || text.includes('main.jsx'), 'imported file tree visible');
+  assert.ok(text.includes('.env'), 'dotfiles are visible in the imported file tree');
+  assert.ok(text.includes('hero.webp'), 'binary assets are visible in the imported file tree');
   await waitForEval(
     `Boolean(document.querySelector('iframe[title="Web Studio preview"]')?.src.startsWith('blob:'))`,
     'imported folder preview'

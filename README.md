@@ -172,17 +172,23 @@ command palette, or the project manager.
 
 Opening a React folder from disk:
 
-- copies its source/config files into the active PocketDB database (the folder
-  is remembered as the project's `sourcePath`);
+- copies source, config and text files into the active PocketDB database (the
+  folder is remembered as the project's `sourcePath`), including dotfiles,
+  `.env` files and lockfiles so the repository is complete;
 - when the picked folder is a repository whose React app lives in a subfolder
   (for example `website123/` next to `backend/`), imports the whole repository
   — backend and all — and builds the preview from the nested app (`appRoot`);
-- skips `node_modules`, build output, VCS metadata, lockfiles and `.env*` files;
-  binary assets stay on disk and are loaded by the offline bundler;
+- skips `node_modules`, build output and VCS metadata; binary assets are listed
+  in the explorer as read-only entries while their bytes stay on disk and are
+  loaded by the offline bundler;
 - detects the entry point from `package.json` or `index.html`, understands
   `@/`/`~/` and `tsconfig`/`jsconfig` path aliases, CRA-style JSX in `.js`
   files, and project-local `node_modules/react`;
 - generates a mount wrapper when the folder only exports a component.
+
+Because `.env` files and dotfiles are imported, their values live in the local
+PocketDB data directory and appear in project JSON exports. Only export or share
+a project after checking it for secrets.
 
 The **Terminal** tab in the output drawer runs commands in the imported
 repository root (or the data directory for a virtual project), so a repo-level

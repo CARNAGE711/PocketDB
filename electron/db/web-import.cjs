@@ -2,12 +2,16 @@
  * PocketDB Web Studio — React project folder import.
  *
  * The native folder picker hands us a directory; this module turns it into a
- * virtual PocketDB project. It is deliberately conservative:
+ * virtual PocketDB project:
  *
- *  - source, style and config files are imported as text;
- *  - node_modules, build output, VCS metadata and secrets are never copied;
- *  - binary assets stay on disk and are resolved by the offline bundler when
- *    the project is built (the original folder is remembered as `sourcePath`);
+ *  - every text/config file is imported, including dotfiles, `.env` files and
+ *    lockfiles, so a picked repository really is complete;
+ *  - node_modules, build output and VCS metadata are never copied;
+ *  - binary assets are listed as read-only tree entries, but their bytes stay
+ *    on disk and are resolved by the offline bundler when the project is built
+ *    (the original folder is remembered as `sourcePath`);
+ *  - `.env` values are stored in the local PocketDB data directory, so export
+ *    or share a project only after checking for secrets;
  *  - limits keep a stray folder (e.g. the user's whole home directory) from
  *    stalling the renderer.
  *
@@ -28,15 +32,9 @@ const IGNORE_DIRS = new Set([
   '.vercel', '.netlify', '.idea', '.vscode', '.gradle', '.parcel-cache',
 ]);
 
-const TEXT_EXTENSIONS = new Set([
-  '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.json', '.css', '.html',
-  '.htm', '.svg', '.md', '.txt', '.yml', '.yaml',
-]);
-
-const SKIP_FILES = new Set([
-  'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lockb',
-  'npm-shrinkwrap.json', '.ds_store', 'thumbs.db',
-]);
+/* Files that are never useful in the editor. Everything else is included when
+ * it decodes as text — including dotfiles, `.env` files and lockfiles. */
+const SKIP_FILES = new Set(['.ds_store', 'thumbs.db']);
 
 const ENTRY_CANDIDATES = [
   'src/main.tsx', 'src/main.jsx', 'src/main.ts', 'src/main.js',
@@ -140,8 +138,8 @@ function isDirectory(target) {
  * Find the React app inside a repository/monorepo folder.
  *
  * Users commonly pick a repo root where the app lives one level down
- * (`client/`, `frontend/`, `website123/`, ...). Import that folder instead of
- * failing with "no entry point" and importing unrelated backend code.
+ * (`client/`, `frontend/`, `website123/`, ...). Use that folder as the build
+ * target while the whole repository remains part of the imported project.
  */
 function findNestedReactProject(selectedRoot) {
   const candidates = [];
@@ -335,9 +333,41 @@ if (root) createRoot(root).render(<React.StrictMode><App /></React.StrictMode>);
 function shouldSkipFile(name) {
   const lower = name.toLowerCase();
   if (SKIP_FILES.has(lower)) return true;
-  if (lower.startsWith('.env')) return true;
   if (/\.(?:map|log)$/i.test(lower)) return true;
   return false;
+}
+
+/**
+ * Decode text files and reject binary ones. UTF-16 files (common on Windows)
+ * are honoured when they carry a BOM; everything else must survive a control
+ * character check before it is stored in the database.
+ */
+function decodeTextFile(buffer) {
+  if (buffer.length >= 2) {
+    if (buffer[0] === 0xff && buffer[1] === 0xfe) {
+      return buffer.toString('utf16le').replace(/^\uFEFF/, '');
+    }
+    if (buffer[0] === 0xfe && buffer[1] === 0xff && buffer.length % 2 === 0) {
+      const swapped = Buffer.from(buffer);
+      swapped.swap16();
+      return swapped.toString('utf16le').replace(/^\uFEFF/, '');
+    }
+  }
+  // A null byte is the cheap, reliable binary signal for UTF-8-ish content.
+  if (buffer.includes(0)) return null;
+
+  // Some binaries contain no null bytes. Treat a meaningful share of control
+  // characters (everything except tab/newline/carriage return/form feed) as
+  // binary even when the file has no BOM.
+  const sample = Math.min(buffer.length, 8192);
+  let control = 0;
+  for (let i = 0; i < sample; i += 1) {
+    const byte = buffer[i];
+    if (byte < 7 || (byte > 13 && byte < 32)) control += 1;
+  }
+  if (sample > 0 && control / sample > 0.05) return null;
+
+  return buffer.toString('utf8').replace(/^\uFEFF/, '');
 }
 
 function walkFiles(root) {
@@ -346,6 +376,7 @@ function walkFiles(root) {
   let bytes = 0;
   let skipped = 0;
   let directories = 0;
+  let binary = 0;
   let truncated = false;
 
   const stack = [root];
@@ -377,21 +408,15 @@ function walkFiles(root) {
         continue;
       }
       if (dirent.isDirectory()) {
-        if (dirent.name.startsWith('.') || IGNORE_DIRS.has(dirent.name.toLowerCase())) {
-          continue;
-        }
+        // Dotfolders such as `.github` are part of the repo too; only build
+        // output, VCS metadata and dependency folders are ignored.
+        if (IGNORE_DIRS.has(dirent.name.toLowerCase())) continue;
         directories += 1;
         stack.push(absolute);
         continue;
       }
       if (!dirent.isFile()) continue;
       if (shouldSkipFile(dirent.name)) {
-        skipped += 1;
-        continue;
-      }
-
-      const ext = path.extname(dirent.name).toLowerCase();
-      if (!TEXT_EXTENSIONS.has(ext)) {
         skipped += 1;
         continue;
       }
@@ -403,40 +428,68 @@ function walkFiles(root) {
         skipped += 1;
         continue;
       }
+
+      let buffer;
+      try {
+        if (stat.size > MAX_FILE_BYTES) {
+          // Read only a prefix for large files: binaries only need a tree
+          // placeholder, and oversized text files are reported as skipped.
+          const fd = fs.openSync(absolute, 'r');
+          try {
+            buffer = Buffer.alloc(Math.min(stat.size, 8192));
+            fs.readSync(fd, buffer, 0, buffer.length, 0);
+          } finally {
+            fs.closeSync(fd);
+          }
+        } else {
+          buffer = fs.readFileSync(absolute);
+        }
+      } catch {
+        skipped += 1;
+        continue;
+      }
+
+      const content = decodeTextFile(buffer);
+      if (content === null) {
+        // Binary assets are visible in the explorer but their bytes stay on
+        // disk; esbuild loads them through `sourcePath` during a build.
+        files.push({
+          path: relative,
+          content: '',
+          type: fileType(relative),
+          binary: true,
+          size: stat.size,
+        });
+        binary += 1;
+        continue;
+      }
+
       if (stat.size > MAX_FILE_BYTES) {
         warnings.push(`${relative} is larger than ${Math.round(MAX_FILE_BYTES / 1024)} KB and was skipped.`);
         skipped += 1;
         continue;
       }
-      if (bytes + stat.size > MAX_TOTAL_BYTES) {
+      if (bytes + buffer.length > MAX_TOTAL_BYTES) {
         warnings.push(`Import stopped at ${Math.round(MAX_TOTAL_BYTES / (1024 * 1024))} MB.`);
         truncated = true;
         break;
       }
 
-      let buffer;
-      try {
-        buffer = fs.readFileSync(absolute);
-      } catch {
-        skipped += 1;
-        continue;
-      }
-      if (buffer.includes(0)) {
-        // Null byte in the first chunk is the cheap, reliable binary signal.
-        skipped += 1;
-        continue;
-      }
-      const content = buffer.toString('utf8').replace(/^\uFEFF/, '');
       files.push({ path: relative, content, type: fileType(relative) });
       bytes += buffer.length;
     }
   }
 
+  if (binary > 0) {
+    warnings.push(
+      `${binary} binary asset(s) are listed in the explorer and loaded from the project folder when the preview builds.`
+    );
+  }
   if (truncated) {
     warnings.push(`Only the first ${MAX_FILES} files (up to ${Math.round(MAX_TOTAL_BYTES / (1024 * 1024))} MB) were imported.`);
   }
 
-  return { files, warnings, skipped, directories, bytes, truncated };
+  return { files, warnings, skipped, directories, bytes, binary, truncated };
 }
 
 function projectName(pkg, root) {
@@ -454,8 +507,8 @@ function projectName(pkg, root) {
  * @returns {{
  *   name: string, description: string, entryPoint: string, mountId: string,
  *   sourcePath: string, appRoot: string, reactMajor: number,
- *   files: Array<{path:string, content:string, type:string}>,
- *   stats: {files:number, bytes:number, skipped:number, directories:number},
+ *   files: Array<{path:string, content:string, type:string, binary?:boolean, size?:number}>,
+ *   stats: {files:number, bytes:number, skipped:number, directories:number, binary:number},
  *   warnings: string[]
  * }}
  */
@@ -552,6 +605,7 @@ function scanReactProjectFolder(folderPath) {
       bytes: walked.bytes,
       skipped: walked.skipped,
       directories: walked.directories,
+      binary: walked.binary,
     },
     warnings,
   };

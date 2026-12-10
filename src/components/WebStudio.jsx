@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import useWebStudio from './webstudio/useWebStudio.js';
 import useTerminal from './webstudio/useTerminal.js';
-import { baseName, isHiddenPath } from './webstudio/helpers.js';
+import { baseName, isVisibleProjectPath } from './webstudio/helpers.js';
 import StudioHeader from './webstudio/StudioHeader.jsx';
 import ExplorerRail from './webstudio/ExplorerRail.jsx';
 import EditorPane from './webstudio/EditorPane.jsx';
@@ -161,7 +161,7 @@ export default function WebStudio({ db, dataDir = '', onClose }) {
   ];
 
   const fileItems = Object.keys(studio.files)
-    .filter((path) => !isHiddenPath(path))
+    .filter((path) => isVisibleProjectPath(path))
     .sort((a, b) => a.localeCompare(b))
     .map((path) => ({
       id: `file:${path}`,
@@ -242,6 +242,7 @@ export default function WebStudio({ db, dataDir = '', onClose }) {
                     openPaths={studio.openPaths}
                     activePath={studio.activePath}
                     files={studio.files}
+                    binaryPaths={studio.binaryPaths}
                     dirtyPaths={studio.dirtyPaths}
                     minimap={studio.minimap}
                     onToggleMinimap={() => studio.setMinimap((value) => !value)}

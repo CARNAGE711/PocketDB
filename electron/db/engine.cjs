@@ -1146,7 +1146,7 @@ class PocketEngine {
   info() {
     return {
       name: 'PocketDB Engine',
-      version: '1.3.0',
+      version: '1.3.2',
       dataDir: this.dataDir,
       format: 'NDJSON (one JSON document per line)',
       encrypted: this.storage.codec.enabled,
@@ -1262,16 +1262,23 @@ class PocketEngine {
       throw new Error(`Project "${projectId}" not found.`);
     }
     const now = new Date().toISOString();
-    const docs = (files || []).map((file) => ({
-      _id: objectId(),
-      projectId,
-      path: file.path,
-      content: file.content || '',
-      type: file.type || this._guessFileType(file.path),
-      size: Buffer.byteLength(file.content || '', 'utf8'),
-      createdAt: now,
-      updatedAt: now,
-    }));
+    const docs = (files || []).map((file) => {
+      const binary = Boolean(file.binary);
+      const doc = {
+        _id: objectId(),
+        projectId,
+        path: file.path,
+        content: binary ? '' : file.content || '',
+        type: file.type || this._guessFileType(file.path),
+        size: binary
+          ? Number(file.size) || 0
+          : Buffer.byteLength(file.content || '', 'utf8'),
+        createdAt: now,
+        updatedAt: now,
+      };
+      if (binary) doc.binary = true;
+      return doc;
+    });
     const kept = this.storage
       .readDocuments(db, this.webProjectsCollection(db))
       .filter((file) => file.projectId !== projectId);
@@ -1327,16 +1334,20 @@ class PocketEngine {
     });
     // Replace the auto-generated starter files with the source project's files,
     // keeping every other project's files intact.
-    const docs = srcFiles.map((f) => ({
-      _id: objectId(),
-      projectId: dup.id,
-      path: f.path,
-      content: f.content,
-      type: f.type,
-      size: Buffer.byteLength(f.content || '', 'utf8'),
-      createdAt: now,
-      updatedAt: now,
-    }));
+    const docs = srcFiles.map((f) => {
+      const doc = {
+        _id: objectId(),
+        projectId: dup.id,
+        path: f.path,
+        content: f.binary ? '' : f.content,
+        type: f.type,
+        size: f.binary ? Number(f.size) || 0 : Buffer.byteLength(f.content || '', 'utf8'),
+        createdAt: now,
+        updatedAt: now,
+      };
+      if (f.binary) doc.binary = true;
+      return doc;
+    });
     const all = this.storage
       .readDocuments(db, this.webProjectsCollection(db))
       .filter((f) => f.projectId !== dup.id);
@@ -1349,7 +1360,13 @@ class PocketEngine {
     const docs = this.storage.readDocuments(db, this.webProjectsCollection(db));
     const doc = docs.find((f) => f.projectId === projectId && f.path === filePath);
     if (!doc) return null;
-    return { path: doc.path, content: doc.content, type: doc.type, size: doc.size };
+    return {
+      path: doc.path,
+      content: doc.content,
+      type: doc.type,
+      size: doc.size,
+      ...(doc.binary ? { binary: true } : {}),
+    };
   }
 
   /** Write (create or overwrite) one file's content. */
@@ -1358,16 +1375,21 @@ class PocketEngine {
     const now = new Date().toISOString();
     const docs = this.storage.readDocuments(db, this.webProjectsCollection(db));
     const idx = docs.findIndex((f) => f.projectId === projectId && f.path === filePath);
+    const previous = idx >= 0 ? docs[idx] : null;
+    // Binary assets are only placeholders in the project tree; their bytes are
+    // served from the imported folder, so never replace them with text.
+    const binary = Boolean(previous && previous.binary);
     const doc = {
-      _id: idx >= 0 ? docs[idx]._id : objectId(),
+      _id: previous ? previous._id : objectId(),
       projectId,
       path: filePath,
-      content: content || '',
+      content: binary ? '' : content || '',
       type: type || this._guessFileType(filePath),
-      size: Buffer.byteLength(content || '', 'utf8'),
-      createdAt: idx >= 0 ? docs[idx].createdAt : now,
+      size: binary ? Number(previous.size) || 0 : Buffer.byteLength(content || '', 'utf8'),
+      createdAt: previous ? previous.createdAt : now,
       updatedAt: now,
     };
+    if (binary) doc.binary = true;
     if (idx >= 0) docs[idx] = doc;
     else docs.push(doc);
     this.storage.writeDocuments(db, this.webProjectsCollection(db), docs);

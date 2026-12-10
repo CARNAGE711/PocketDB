@@ -513,7 +513,14 @@ async function buildWebProject({ project, files }) {
   /* 1) Load virtual files ------------------------------------------- */
   let loadStart = Date.now();
   const byPath = {};
+  let binaryAssets = 0;
   for (const file of files || []) {
+    if (file.binary) {
+      // Binary assets are tree placeholders; esbuild loads their bytes from
+      // `sourcePath` so images/fonts keep working without bloating the DB.
+      binaryAssets += 1;
+      continue;
+    }
     const clean = normalizePath(file.path);
     if (clean) byPath[clean] = { ...file, path: clean };
   }
@@ -525,7 +532,13 @@ async function buildWebProject({ project, files }) {
     return finish(false);
   }
   const projectAliases = readProjectAliases(byPath, appRoot);
-  pushStep('load', 'ok', `Loaded ${Object.keys(byPath).length} file(s) from the database.`, Date.now() - loadStart);
+  pushStep(
+    'load',
+    'ok',
+    `Loaded ${Object.keys(byPath).length} file(s) from the database` +
+      (binaryAssets ? ` (+${binaryAssets} binary asset${binaryAssets === 1 ? '' : 's'} on disk).` : '.'),
+    Date.now() - loadStart
+  );
 
   let esbuild;
   try {
@@ -922,6 +935,7 @@ ${runtime.reactDom ? `<script>${safeScript(runtime.reactDom)}</script>` : ''}
       htmlBytes: Buffer.byteLength(html),
       modules: inputCount || 0,
       files: Object.keys(byPath).length,
+      assets: binaryAssets,
       runtime: diskReact ? 'project node_modules' : 'bundled React',
       sourcePath: sourcePath || '',
       appRoot: appRoot || '',

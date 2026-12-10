@@ -12,7 +12,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../lib/api.js';
-import { baseName, normalizeProjectPath, typeOf } from './helpers.js';
+import { baseName, isVisibleProjectPath, normalizeProjectPath, typeOf } from './helpers.js';
 
 export const idleBuild = {
   status: 'idle',
@@ -35,6 +35,7 @@ export default function useWebStudio({ db, dataDir = '', onClose }) {
   /* ------------------------------- files ---------------------------- */
   const [files, setFiles] = useState({});
   const [saved, setSaved] = useState({});
+  const [binaryPaths, setBinaryPaths] = useState(() => new Set());
   const [openPaths, setOpenPaths] = useState([]);
   const [activePath, setActivePath] = useState(null);
   const [cursor, setCursor] = useState({ line: 1, column: 1 });
@@ -134,8 +135,11 @@ export default function useWebStudio({ db, dataDir = '', onClose }) {
     setProject(proj);
     setFiles(map);
     setSaved(diskMap);
+    setBinaryPaths(
+      new Set((proj.files || []).filter((file) => file.binary).map((file) => file.path))
+    );
 
-    const visible = (proj.files || []).filter((file) => !file.path.split('/').some((part) => part.startsWith('.')));
+    const visible = (proj.files || []).filter((file) => isVisibleProjectPath(file.path));
     const preferred = proj.entryPoint && map[proj.entryPoint] !== undefined
       ? proj.entryPoint
       : visible[0]?.path;
@@ -277,6 +281,7 @@ export default function useWebStudio({ db, dataDir = '', onClose }) {
     setProject(null);
     setFiles({});
     setSaved({});
+    setBinaryPaths(new Set());
     setOpenPaths([]);
     setActivePath(null);
     setProblems([]);
@@ -771,6 +776,7 @@ export default function useWebStudio({ db, dataDir = '', onClose }) {
     /* editor */
     files,
     saved,
+    binaryPaths,
     openPaths,
     activePath,
     dirtyPaths,
