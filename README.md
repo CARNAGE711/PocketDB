@@ -30,6 +30,7 @@ engine built with Node.js.
 | **Trash bin** | Deletes (single, bulk, or a dropped collection) land in a per-database trash (`_trash.json`, newest 500) — restore to the original collection or purge permanently |
 | **Activity feed** | Live engine event stream (inserts, updates, deletes, imports, indexes, views, restores, snapshots) with filters, pause and relative timestamps |
 | **Scheduled snapshots** | Snapshot every database on an interval (min 1 minute) with retention (keep newest N per database); configured in the Snapshots dialog |
+| **Off-drive backups** | Single versioned, SHA-256-verified `.zip` archive per backup on an external drive, USB stick, NAS or cloud-synced folder — all databases + sidecars + app settings, brief cross-process snapshot lock, hourly/daily/weekly retention, automatic schedule and/or after changes, status-bar indicator, one-click **Backup now** / **Test restore**, live or external-archive restore and a recovery CLI |
 | **MCP server** | Bundled standalone stdio MCP server (`electron/mcp-server.cjs`, 16 tools) for Claude Desktop / Cursor / any MCP client — copy the ready-to-paste `mcpServers` config from the MCP dialog |
 | **Schema validation** | Optional per-collection rules (`coll.ndjson.schema.json`): required fields, types (string/number/boolean/object/array/null), enums — enforced on every insert/update, existing violations reported on save |
 | **Document history** | Every update/delete records a pre-image in `coll.ndjson.hist.json` (last 200 kept) — browse and **restore any revision** (keeps `_id`) from a document's clock icon |
@@ -40,7 +41,7 @@ engine built with Node.js.
 | **Aggregations** | Step-by-step pipeline builder: `$match`, `$sort`, `$limit`, `$skip`, `$project`, `$count`, `$unwind`, **`$group`** (9 accumulators), **`$lookup`** (joins), **`$replaceRoot`** with live results |
 | **Charts** | **Charts studio**: plot pipeline results as SVG bar charts or donuts (category × value pickers, legend) — dependency-free |
 | **File storage** | GridFS-style binary store (images, PDFs, audio, …) as base64 documents in a hidden `_files` collection — drag & drop upload, image thumbnails, previews, open externally, save as, 16 MB per file |
-| **Write locking** | Cross-process `.lock` files serialise collection writes between the studio, the HTTP bridge and Node scripts (5 s timeout, stale-lock recovery) |
+| **Write locking** | Cross-process `.lock` files serialise collection writes between the studio, the HTTP bridge and Node scripts (5 s timeout, stale-lock recovery); a brief `.pocketdb-backup.lock` also pauses writers while a consistent backup archive is captured |
 | **Encryption at rest** | Optional AES-256-GCM envelope (`PDBENC1`) per file with a scrypt-derived key from your passphrase — connect with the same passphrase to decrypt; plaintext files stay readable and get encrypted on the next write |
 | **Auto-update** | electron-updater wired behind `POCKETDB_UPDATE_URL` — on-demand "Check for Updates" (Help menu / palette), download progress in the status strip, install on confirm |
 | **Docs & tour** | In-app quick-reference panel and a 6-step first-launch tour (replayable from Ctrl+K) |
@@ -60,6 +61,7 @@ pocketdb/
 │   ├── preload.cjs              # contextBridge: call() + onEngineChanged()/onUpdateStatus() push events
 │   ├── ipc.cjs                  # whitelisted engine registry, live-sync watcher, server mode, snapshots, imports, updater, activity feed, schedules
 │   ├── mcp-server.cjs           # standalone stdio MCP server (16 tools) for AI clients
+│   ├── backup-manager.cjs       # persisted backup config, automatic schedules, change debounce, status
 │   ├── terminal.cjs             # dependency-free integrated shell runner (streaming, built-ins, process-tree stop)
 │   ├── updater.cjs              # electron-updater wiring (feed via POCKETDB_UPDATE_URL)
 │   └── db/
@@ -68,6 +70,10 @@ pocketdb/
 │       ├── query.cjs            # matcher, dot-notation, projections, pipeline runner ($group/$lookup/$replaceRoot, $text)
 │       ├── server.cjs           # HTTP bridge (REST over the engine, token auth, SSE change feed)
 │       ├── snapshots.cjs        # database folder backups + atomic restore
+│       ├── backup.cjs           # off-drive snapshot capture, manifest + checksums, verify, restore, retention, status
+│       ├── backup-cli.cjs       # recovery CLI: info / verify / restore / list (also bundled under resources/mcp/db/)
+│       ├── zip.cjs              # zero-dependency ZIP writer/reader (deflate + CRC32, safe entry names)
+│       ├── snapshot-lock.cjs    # cross-process .pocketdb-backup.lock write barrier for consistent backups
 │       ├── import.cjs           # JSON/NDJSON/CSV parsing + MongoDB mirroring (mongodb driver)
 │       ├── web-import.cjs       # React folder scanner: entry/mount detection, safe file import, wrapper generation
 │       ├── web-builder.cjs      # offline esbuild pipeline: aliases, local node_modules, CSS/SVG/public assets, preview HTML
@@ -82,6 +88,7 @@ pocketdb/
 │   ├── mcp-test.cjs             # MCP stdio protocol smoke test
 │   ├── web-import-test.cjs      # React folder import + local node_modules/alias/asset bundling
 │   ├── terminal-test.cjs        # integrated terminal streaming, built-ins and process-tree stop
+│   ├── backup-test.cjs          # ZIP layer, snapshot lock, backup/verify/restore, retention, CLI, scheduler
 │   └── ui-smoke.cjs             # CDP-driven renderer smoke test of the studio surfaces
 ├── vscode-extension/            # ===== PocketDB for VS Code =====
 │   ├── package.json             # tree view, commands, menus, settings
@@ -112,6 +119,7 @@ pocketdb/
         ├── MongoImportDialog.jsx# mirror a mongodb:// server into PocketDB
         ├── ServerDialog.jsx     # HTTP bridge: port, token, LAN toggle, start/stop
         ├── SnapshotsDialog.jsx  # full snapshot manager (create / restore / delete) + scheduled snapshots
+        ├── BackupDialog.jsx     # off-drive backups: target, automatic schedule, versions, test restore, restore
         ├── ActivityFeed.jsx     # live engine event stream (filters, pause, clear)
         ├── TrashDialog.jsx      # restore / purge / empty deleted documents
         ├── SchemaAnalyzerDialog.jsx # field distribution, types, fill rates, samples
@@ -133,7 +141,9 @@ pocketdb/
 ## On-Disk Data Format
 
 All data lives under the OS user-data directory
-(`%APPDATA%/PocketDB/pocketdb-data` on Windows; override with `POCKETDB_DATA_DIR`):
+(`%APPDATA%/PocketDB/pocketdb-data` on Windows; override with `POCKETDB_DATA_DIR`).
+`POCKETDB_USER_DATA_DIR` overrides the profile directory itself (backup config,
+snapshots, saved connections and other settings — handy for portable or test runs):
 
 ```
 pocketdb-data/
@@ -476,6 +486,99 @@ Edits made outside the studio — the HTTP bridge, a Node script, another
 machine over a shared folder — refresh the open views automatically
 (350 ms debounce, `live sync` indicator in the status strip).
 
+### Off-drive backups
+
+Snapshots live on the same disk; **off-drive backups** put a single,
+self-contained, versioned `.zip` archive on a folder you choose — an external
+SSD/HDD, USB stick, NAS mount or a cloud-synced folder (OneDrive, Google
+Drive, Dropbox). Click the **backup indicator** in the status strip (it shows
+`Backups off`, `No backup yet`, `Backed up 5m ago`, `Backup overdue`,
+`Target offline` or `Backup failed`) to open the dialog, or use Ctrl+K →
+*Off-drive backups*.
+
+**What goes into every archive**
+
+- every database folder under the data directory — collections plus all
+  sidecars (index maps, schema rules, revision history, saved views, trash,
+  binary files, Web Studio projects);
+- app settings when present: `pocketdb-saved-queries.json`,
+  `pocketdb-connections.json`, `pocketdb-database-meta.json` (colors/favorites);
+- `manifest.json` (`formatVersion: 1`, timestamp, trigger, platform, app
+  version, per-database and per-file `size` + `sha256`, totals). Encrypted
+  `PDBENC1` files are stored byte-for-byte and flagged `encrypted` — the
+  passphrase is never included; decryption still happens with your passphrase
+  in the engine.
+
+Archives are named `PocketDB-backup-<YYYYMMDD-HHmmss>.zip` (UTC, with a `-2`
+suffix if two land in the same second), written to a temp file and atomically
+renamed. Only files matching that pattern are managed/pruned — other files in
+the folder are left alone.
+
+**Consistency + checks**
+
+- **Snapshot lock**: before writing an archive the main process places
+  `.pocketdb-backup.lock` in the data directory and keeps its mtime fresh.
+  `FileStorage` writers (studio, HTTP bridge, CLI shell) wait for the lock to
+  disappear before mutating files, so the archive captures a quiet snapshot;
+  stale locks older than 2 minutes are ignored, and a capture never waits more
+  than 5 s for acquisition or 30 s for writers. Restores reuse the same lock.
+- **Verified**: each archive's ZIP entry sizes/CRC32, manifest SHA-256 hashes,
+  and exact entry set are re-checked; `Test restore` additionally extracts the
+  whole archive to a throw-away folder, reads every file back and re-hashes
+  it, and reports NDJSON read warnings. Archives are also verified right after
+  creation (a failed test means the file is not kept as a successful backup).
+- **Guards**: a target inside the data directory is rejected (it would look
+  like a database to the engine). A target on the same physical volume as the
+  data directory is allowed but flagged with a `same drive` badge and an
+  on-screen warning. Cloud-synced folders are detected and labelled.
+
+**Automatic backups + retention**
+
+The dialog's *Automatic backups* control selects `Off`, `On a schedule`
+(default every 60 min), `After changes` (debounced quiet period, default
+2 min after the last change) or `Schedule + after changes`. The scheduler
+checks every 30 s in the main process (it keeps running with the dialog closed).
+Retention defaults are **24 hourly · 14 daily · 8 weekly** (UTC buckets): the
+newest archive is always kept, plus the newest archive in each of the most
+recent hourly/daily/weekly buckets present. Pruning runs after each successful
+backup (and on delete) and only removes managed archives.
+
+Configuration is persisted at
+`<userData>/pocketdb-backup-config.json` together with the last backup
+summary, so the status-bar indicator survives restarts. Overdue is only
+reported for schedule modes; targets on a disconnected drive show
+`Target offline` and failed runs `Backup failed` until the next success.
+
+**Restore + CLI**
+
+`Restore` on a version (two-step confirm: **Restore** → **Sure?**) swaps the
+archived database folders into the live data directory under the snapshot
+lock — staging, moving old folders aside, rolling back if anything fails —
+and leaves databases not present in the archive alone. Tick *restore app
+settings too* to also bring back saved queries, connections and database
+colors/favorites. `Restore from file…` accepts any PocketDB backup ZIP copied
+from another machine. After a restore the workspace refreshes in place.
+
+For a fresh machine (or scripting), `electron/db/backup-cli.cjs` is also
+shipped in the installer under `resources/mcp/db/backup-cli.cjs` (and
+available as `npm run backup -- …` in the repo):
+
+```bash
+node electron/db/backup-cli.cjs info    <archive.zip> [--json]
+node electron/db/backup-cli.cjs verify  <archive.zip> [--no-extract] [--json]
+node electron/db/backup-cli.cjs restore <archive.zip> --data <dataDir> [--db <name>] [--restore-settings] [--settings <dir>] [--json]
+node electron/db/backup-cli.cjs restore <archive.zip> --fresh [--restore-settings] [--json]
+node electron/db/backup-cli.cjs list    [backupDir] [--json]
+```
+
+`restore --fresh` writes into `<userData>/pocketdb-data` (profile directory
+overridable with `POCKETDB_USER_DATA_DIR`) and `--settings <dir>` implies
+`--restore-settings`; `--data` is for custom data directories. Exit codes:
+`0` success, `1` failure, `2` unknown command. `Test restore` in the dialog
+runs the same verification + throw-away extraction without touching live
+data. Backups are a point-in-time archive, not live replication — merging
+changes between two machines is out of scope.
+
 ## Updating
 
 The Edit dialog accepts either:
@@ -604,7 +707,7 @@ var the feature reports `unconfigured` and stays inert.
 
 - **Ctrl+K** — command palette: jump to any database/collection or saved
   query, insert documents, switch views, run filters, create databases,
-  export a collection, bulk-select, open indexes/schema/snapshots/docs/tour,
+  export a collection, bulk-select, open indexes/schema/snapshots/backups/docs/tour,
   import (file or MongoDB), the HTTP bridge, disconnect
 - **Ctrl+/** — shortcut reference
 - **Alt+1 / 2 / 3 / 4** — dashboard / collection documents / pipeline

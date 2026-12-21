@@ -17,6 +17,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { waitForNoSnapshotLock } = require('./snapshot-lock.cjs');
 
 /** Only allow safe filesystem names: letters, digits, underscore, hyphen. */
 function assertValidName(name, kind) {
@@ -161,6 +162,15 @@ class FileStorage {
 
   /* ------------------------- path helpers ------------------------- */
 
+  /**
+   * Backup consistency barrier: if another PocketDB process is holding the
+   * backup capture lock, wait briefly so it reads a consistent collection +
+   * sidecars set. Fast no-op when no backup is running.
+   */
+  waitForBackup() {
+    waitForNoSnapshotLock(this.root);
+  }
+
   dbDir(db) {
     return path.join(this.root, db);
   }
@@ -174,18 +184,22 @@ class FileStorage {
   listDatabases() {
     return fs
       .readdirSync(this.root, { withFileTypes: true })
-      .filter((d) => d.isDirectory())
+      // Only real database folders: hides backup locks, restore staging folders
+      // and leftover `.pocketdb-old-*` copies from a crashed restore.
+      .filter((d) => d.isDirectory() && !d.name.startsWith('.') && /^[\w-]{1,64}$/.test(d.name))
       .map((d) => d.name);
   }
 
   createDatabase(db) {
     assertValidName(db, 'database');
+    this.waitForBackup();
     fs.mkdirSync(this.dbDir(db), { recursive: true });
   }
 
   /** Drop a database and every collection file inside it. */
   dropDatabase(db) {
     assertValidName(db, 'database');
+    this.waitForBackup();
     fs.rmSync(this.dbDir(db), { recursive: true, force: true });
   }
 
@@ -209,12 +223,14 @@ class FileStorage {
     if (!this.databaseExists(db)) {
       throw new Error(`Database "${db}" does not exist.`);
     }
+    this.waitForBackup();
     const file = this.collFile(db, coll);
     if (!fs.existsSync(file)) fs.writeFileSync(file, '', 'utf8');
   }
 
   dropCollection(db, coll) {
     assertValidName(coll, 'collection');
+    this.waitForBackup();
     const file = this.collFile(db, coll);
     if (fs.existsSync(file)) fs.rmSync(file);
   }
@@ -245,6 +261,7 @@ class FileStorage {
   writeDocuments(db, coll, docs) {
     assertValidName(db, 'database');
     assertValidName(coll, 'collection');
+    this.waitForBackup();
     fs.mkdirSync(this.dbDir(db), { recursive: true });
     const file = this.collFile(db, coll);
     const body = Buffer.from(
@@ -288,15 +305,20 @@ class FileStorage {
 
   writeSidecar(db, filename, value) {
     assertValidName(db, 'database');
+    this.waitForBackup();
     fs.mkdirSync(this.dbDir(db), { recursive: true });
     const file = path.join(this.dbDir(db), filename);
-    const tmp = `${file}.tmp-${Date.now()}`;
-    fs.writeFileSync(tmp, this.codec.encrypt(Buffer.from(JSON.stringify(value, null, 2), 'utf8')));
-    fs.renameSync(tmp, file);
+    const tmp = `${file}.tmp-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+    const payload = this.codec.encrypt(Buffer.from(JSON.stringify(value, null, 2), 'utf8'));
+    withLock(file, () => {
+      fs.writeFileSync(tmp, payload);
+      fs.renameSync(tmp, file);
+    });
     return file;
   }
 
   removeSidecar(db, filename) {
+    this.waitForBackup();
     try {
       fs.rmSync(path.join(this.dbDir(db), filename), { force: true });
     } catch {

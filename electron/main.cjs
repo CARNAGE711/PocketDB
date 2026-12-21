@@ -14,6 +14,13 @@ const { setupUpdater } = require('./updater.cjs');
 
 const isDev = process.env.NODE_ENV === 'development';
 
+// Tests / portable setups can redirect the user-data folder (saved
+// connections, saved queries, settings, backup config and the default data
+// directory). Applied before anything reads app.getPath('userData').
+if (process.env.POCKETDB_USER_DATA_DIR) {
+  app.setPath('userData', path.resolve(process.env.POCKETDB_USER_DATA_DIR));
+}
+
 let mainWindow = null;
 
 /** Resolve where PocketDB persists its data files on disk. */

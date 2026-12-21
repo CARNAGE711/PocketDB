@@ -13,7 +13,7 @@
  */
 import {
   Activity, Archive, ChevronDown, ChevronLeft, ChevronRight, Code, Command, Database, Eye, Files, FileUp,
-  FolderOpen, HardDrive, Image as ImageIcon, Layers, LogOut, Plus, RefreshCw, Search, SearchX, Star, Trash2, Workflow,
+  FolderOpen, HardDrive, Image as ImageIcon, Layers, LogOut, Plus, RefreshCw, Search, SearchX, ShieldCheck, Star, Trash2, Workflow,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { formatBytes } from '../lib/utils.js';
@@ -60,7 +60,7 @@ export default function CommandBar({
   databases, activeDb, activeColl, surface,
   onOpenDb, onOpenColl, onCreateDb, onNewColl, onDropDb, onDropColl,
   onBack, canGoBack = false, backTitle = 'Back', onRefresh, onPalette, onDisconnect,
-  onFilesVault, onImportDocs, onImportMongo, onSnapshots, onActivity, onTrash,
+  onFilesVault, onImportDocs, onImportMongo, onSnapshots, onBackups, onActivity, onTrash,
   onWebStudio,
   pinnedColls = [], onTogglePin, recentColls = [],
 }) {
@@ -377,6 +377,14 @@ export default function CommandBar({
           className={toolBtn}
         >
           <Archive size={14} /> <span className="hidden lg:inline">Snapshots</span>
+        </button>
+        <button
+          onClick={onBackups}
+          title="Backups — versioned ZIP archives on an external drive, USB stick, NAS or cloud-synced folder"
+          aria-label="Backups"
+          className={toolBtn}
+        >
+          <ShieldCheck size={14} /> <span className="hidden lg:inline">Backups</span>
         </button>
         <button
           onClick={onActivity}

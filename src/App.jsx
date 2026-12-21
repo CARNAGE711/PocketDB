@@ -19,14 +19,15 @@
  * through the IPC bridge (src/lib/api.js) to the local file-based engine.
  */
 import {
-  Activity, Archive, Bookmark, BookOpen, Braces, CheckSquare, ChevronDown, Code, Command, Database, Download,
-  Eye, FileUp, FolderOpen, FolderPlus, HardDrive, Image as ImageIcon, Keyboard,
+  Activity, Archive, Bookmark, BookOpen, Braces, CheckSquare, ChevronDown, CloudOff, Code, Command, Database,
+  Download, Eye, FileUp, FolderOpen, FolderPlus, HardDrive, Image as ImageIcon, Keyboard,
   KeyRound, LayoutDashboard, ListTree, LogOut, Pencil, Play, Plus, RefreshCw,
-  ScanSearch, Server, Shield, Sparkles, Table, Terminal, Trash2, Undo2, Workflow, X,
+  ScanSearch, Server, Shield, ShieldAlert, ShieldCheck, Sparkles, Table, Terminal, Trash2, Undo2, Workflow, X,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './lib/api.js';
 import ActivityFeed from './components/ActivityFeed.jsx';
+import BackupDialog from './components/BackupDialog.jsx';
 import ChartsStudio from './components/ChartsStudio.jsx';
 import CommandBar from './components/CommandBar.jsx';
 import CommandPalette from './components/CommandPalette.jsx';
@@ -146,6 +147,7 @@ export default function App() {
   const [filesCount, setFilesCount] = useState(0);
   const [savedQueries, setSavedQueries] = useState([]);
   const [serverInfo, setServerInfo] = useState(null); // { running, port, lan, tokenProtected } | null
+  const [backupInfo, setBackupInfo] = useState(null); // { config, status, archiveCount } | null
 
   /* app version + auto-update status */
   const [appVersion, setAppVersion] = useState('');
@@ -487,6 +489,38 @@ export default function App() {
     if (!connState) return undefined;
     api.serverStatus().then((s) => setServerInfo(s.running ? s : null)).catch(() => {});
     return api.onUpdateStatus((status) => setUpdateStatus(status));
+  }, [connState]);
+
+  /* off-drive backups: status-bar indicator (polled + pushed on activity) */
+  const refreshBackupStatus = useCallback(async () => {
+    try {
+      setBackupInfo(await api.getBackupStatus());
+    } catch {
+      /* keep the last known status */
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!connState) {
+      setBackupInfo(null);
+      return undefined;
+    }
+    let cancelled = false;
+    const load = () => {
+      api.getBackupStatus()
+        .then((info) => { if (!cancelled) setBackupInfo(info); })
+        .catch(() => { /* keep the last known status */ });
+    };
+    load();
+    const timer = setInterval(load, 20000);
+    const off = api.onActivity((ev) => {
+      if (ev && (ev.op === 'backup' || ev.op === 'restore')) load();
+    });
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      if (typeof off === 'function') off();
+    };
   }, [connState]);
 
   const refreshAll = async () => {
@@ -954,6 +988,10 @@ export default function App() {
       label: 'Snapshots — database backups…', run: () => setDialog({ kind: 'snapshots' }),
     },
     {
+      id: 'act:backups', group: 'Actions', icon: ShieldCheck,
+      label: 'Off-drive backups — versioned ZIP archives…', run: () => setDialog({ kind: 'backup' }),
+    },
+    {
       id: 'act:docs', group: 'Actions', icon: BookOpen,
       label: 'Quick reference (docs)', run: () => setDialog({ kind: 'docs' }),
     },
@@ -974,6 +1012,22 @@ export default function App() {
       label: 'Switch connection / directory', run: handleDisconnect,
     },
   ].filter(Boolean);
+
+  /* status-bar backup indicator appearance (last known status) */
+  const backupState = backupInfo?.status?.state || 'unconfigured';
+  const BackupIcon =
+    backupState === 'ok' ? ShieldCheck
+      : backupState === 'offline' ? CloudOff
+        : backupState === 'overdue' || backupState === 'failed' ? ShieldAlert
+          : Archive;
+  const backupTone =
+    backupState === 'ok' ? 'text-emerald-500/80 hover:text-emerald-300'
+      : backupState === 'offline' ? 'text-rose-400/90 hover:text-rose-300'
+        : backupState === 'overdue' || backupState === 'failed' ? 'text-amber-400/90 hover:text-amber-300'
+          : 'hover:text-slate-300';
+  const backupTitle = backupInfo?.status
+    ? `Off-drive backups — ${backupInfo.status.detail}${backupInfo.status.warning ? `\nWarning: ${backupInfo.status.warning}` : ''}`
+    : 'Off-drive backups';
 
   return (
     <div className="flex h-full flex-col">
@@ -1011,6 +1065,7 @@ export default function App() {
         }
         onImportMongo={() => setDialog({ kind: 'mongo' })}
         onSnapshots={() => hasDb && setDialog({ kind: 'snapshots' })}
+        onBackups={() => setDialog({ kind: 'backup' })}
         onActivity={() => setDialog({ kind: 'activity' })}
         onTrash={() => hasDb && setDialog({ kind: 'trash' })}
         pinnedColls={[...pinnedColls]}
@@ -1327,6 +1382,15 @@ export default function App() {
         <span className="hidden xl:inline">{connState.info.format}</span>
         <span className="ml-auto flex items-center gap-3">
           <button
+            onClick={() => setDialog({ kind: 'backup' })}
+            title={backupTitle}
+            aria-label="Off-drive backups"
+            className={`flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-ink-700 ${backupTone}`}
+          >
+            <BackupIcon size={10} />
+            {backupInfo?.status?.label || 'Backups off'}
+          </button>
+          <button
             onClick={() => setDialog({ kind: 'activity' })}
             className="flex items-center gap-1 rounded px-1 py-0.5 text-emerald-500/80 hover:bg-ink-700 hover:text-emerald-300"
             title="Live sync is on — click for the activity feed"
@@ -1496,6 +1560,18 @@ export default function App() {
           onRestored={async () => {
             setBanner({ kind: 'ok', text: 'Snapshot restored — the database is back to the snapshot state.' });
             await refreshAll();
+          }}
+        />
+      )}
+
+      {dialog?.kind === 'backup' && (
+        <BackupDialog
+          onClose={() => setDialog(null)}
+          onChanged={refreshBackupStatus}
+          onRestored={async () => {
+            setBanner({ kind: 'ok', text: 'Backup restored — databases from the archive are back in place.' });
+            await refreshAll();
+            loadSavedQueries().catch(() => {});
           }}
         />
       )}

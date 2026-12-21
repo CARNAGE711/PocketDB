@@ -84,6 +84,24 @@ export const api = {
   getSnapshotSchedule: () => call('snapshots.scheduleGet'),
   setSnapshotSchedule: (opts) => call('snapshots.scheduleSet', opts),
 
+  /* off-drive backups (versioned ZIP archives + verified restore) */
+  getBackupStatus: () => call('backup.status'),
+  configureBackup: (patch) => call('backup.configure', patch),
+  pickBackupTarget: () => call('backup.pickTarget'),
+  pickBackupArchive: () => call('backup.pickArchive'),
+  listBackups: () => call('backup.list'),
+  createBackup: () => call('backup.create'),
+  testBackupRestore: (opts = {}) => call('backup.testRestore', opts),
+  verifyBackup: (opts = {}) => call('backup.verify', opts),
+  restoreBackup: ({ fileName, archivePath, db, restoreSettings } = {}) => {
+    const payload = { restoreSettings: Boolean(restoreSettings) };
+    if (fileName) payload.fileName = fileName;
+    if (archivePath) payload.archivePath = archivePath;
+    if (db) payload.db = db;
+    return call('backup.restore', payload);
+  },
+  deleteBackup: (fileName) => call('backup.delete', { fileName }),
+
   /* activity feed */
   listActivity: (limit) => call('activity.list', { limit }),
 

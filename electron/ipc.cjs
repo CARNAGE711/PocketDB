@@ -26,6 +26,7 @@ const { buildWebProject } = require('./db/web-builder.cjs');
 const { scanReactProjectFolder } = require('./db/web-import.cjs');
 const { createPocketServer } = require('./db/server.cjs');
 const Snapshots = require('./db/snapshots.cjs');
+const { BackupManager } = require('./backup-manager.cjs');
 const { importDocuments, importFromMongo } = require('./db/import.cjs');
 const { createTerminalManager } = require('./terminal.cjs');
 const { setupUpdater } = require('./updater.cjs');
@@ -104,6 +105,16 @@ function registerIpc(defaultDataDir) {
   const engines = new Map(); // dataDir -> PocketEngine
   let activeDataDir = null;
   let pocketServer = null;
+
+  // Off-drive versioned ZIP backups (config + scheduler live in main so
+  // automatic backups keep running even if the renderer is busy).
+  const backupManager = new BackupManager({
+    userDataDir: app.getPath('userData'),
+    getActiveDataDir: () => activeDataDir,
+    appVersion: app.getVersion(),
+    onActivity: (entry) => pushActivity(entry),
+  });
+  backupManager.startScheduler(30 * 1000);
 
   // Snapshots live OUTSIDE the data dir (a folder inside it would look
   // like a database): <userData>/pocketdb-snapshots/<db>/<stamp>/
@@ -204,7 +215,14 @@ function registerIpc(defaultDataDir) {
   function startWatcher(dataDir) {
     stopWatcher();
     try {
-      watcher = fs.watch(dataDir, { recursive: true }, notifyFsChange);
+      // Ignore the backup pause lock (and restore staging names): they live
+      // inside the data dir briefly but are not user data changes.
+      watcher = fs.watch(dataDir, { recursive: true }, (_eventType, filename) => {
+        const name = filename == null ? '' : String(filename);
+        if (/\.pocketdb-(backup|restore|old)/.test(name)) return;
+        notifyFsChange();
+        backupManager.notifyDataChanged();
+      });
       watcher.on('error', stopWatcher);
     } catch (err) {
       console.error('[pocketdb] live watch unavailable:', err.message);
@@ -228,7 +246,10 @@ function registerIpc(defaultDataDir) {
   };
 
   const terminals = createTerminalManager({ defaultCwd: app.getPath('home') });
-  app.once('before-quit', () => terminals.shutdownAll());
+  app.once('before-quit', () => {
+    backupManager.dispose();
+    terminals.shutdownAll();
+  });
 
   /** Replace a freshly created project's starter files with an imported set. */
   const replaceWebProjectFiles = (db, projectId, files) =>
@@ -795,6 +816,44 @@ function registerIpc(defaultDataDir) {
     },
     'activity.list': ({ limit = 100 } = {}) => activityLog.slice(0, limit),
 
+    /* -- off-drive backups (versioned ZIP archives + verified restore) -- */
+    'backup.status': () => backupManager.getStatus(),
+    'backup.configure': (patch = {}) => backupManager.updateConfig(patch || {}),
+    'backup.pickTarget': async () => {
+      const res = await showOpenDialog({
+        title: 'Choose an off-drive backup folder',
+        properties: ['openDirectory', 'createDirectory'],
+      });
+      if (res.canceled || res.filePaths.length === 0) return null;
+      return res.filePaths[0];
+    },
+    'backup.pickArchive': async () => {
+      const res = await showOpenDialog({
+        title: 'Choose a PocketDB backup archive',
+        properties: ['openFile'],
+        filters: [{ name: 'PocketDB backup archive', extensions: ['zip'] }],
+      });
+      if (res.canceled || res.filePaths.length === 0) return null;
+      return res.filePaths[0];
+    },
+    'backup.list': () => backupManager.listArchives(),
+    'backup.create': () => backupManager.create({ trigger: 'manual' }),
+    'backup.testRestore': ({ fileName, archivePath } = {}) =>
+      backupManager.testRestore({ fileName, archivePath }),
+    'backup.verify': ({ fileName, archivePath } = {}) =>
+      backupManager.verify({ fileName, archivePath }),
+    'backup.restore': ({ fileName, archivePath, db, restoreSettings } = {}) => {
+      const result = backupManager.restore({
+        fileName,
+        archivePath,
+        db: db || null,
+        restoreSettings: Boolean(restoreSettings),
+      });
+      notifyFsChange();
+      return result;
+    },
+    'backup.delete': ({ fileName } = {}) => backupManager.deleteArchive({ fileName }),
+
     /* -- import (JSON / NDJSON / CSV + MongoDB mirror) ------------------- */
     'imports.documents': ({ db, coll, text, format }) => {
       const result = importDocuments(getEngine(), { db, coll, text, format });
@@ -858,8 +917,8 @@ function registerIpc(defaultDataDir) {
       // Guard against path traversal: any db/coll in the payload must be a
       // safe name (defense in depth — the storage layer re-validates too).
       if (payload) {
-        if (payload.db !== undefined) assertValidName(payload.db, 'database');
-        if (payload.coll !== undefined) assertValidName(payload.coll, 'collection');
+        if (payload.db !== undefined && payload.db !== null) assertValidName(payload.db, 'database');
+        if (payload.coll !== undefined && payload.coll !== null) assertValidName(payload.coll, 'collection');
       }
       const data = await handler(payload || {}, event);
       return { ok: true, data };

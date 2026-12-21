@@ -46,7 +46,7 @@ export default function DocsPanel({ onClose }) {
       </Section>
 
       <Section title="Activity & trash">
-        <p>The navbar <b>Activity</b> tool (Alt+5) is a live feed of inserts, updates, deletes, imports, index changes, views, restores and snapshots. The <b>Trash</b> tool (Alt+6) keeps the newest 500 deleted documents per database — restore one into its original collection or purge it permanently.</p>
+        <p>The navbar <b>Activity</b> tool (Alt+5) is a live feed of inserts, updates, deletes, imports, index changes, views, restores, snapshots and backups. The <b>Trash</b> tool (Alt+6) keeps the newest 500 deleted documents per database — restore one into its original collection or purge it permanently.</p>
       </Section>
 
       <Section title="Aggregation pipeline">
@@ -59,6 +59,10 @@ export default function DocsPanel({ onClose }) {
 
       <Section title="Snapshots & schedules">
         <p>The navbar <b>Snapshots</b> tool copies the whole database folder to a timestamped backup outside the data directory, with one-click restore. Turn on <b>Scheduled snapshots</b> in the same dialog to snapshot every database in the directory on an interval (minimum 1 minute), keeping only the newest N per database.</p>
+      </Section>
+
+      <Section title="Off-drive backups">
+        <p>The status-strip backup indicator opens <b>Off-drive backups</b>: choose an external drive, USB stick, NAS or cloud-synced folder and every backup becomes one versioned, SHA-256-verified <Cmd>PocketDB-backup-&lt;timestamp&gt;.zip</Cmd> holding all databases (with sidecars) plus app settings. Automatic backups run on a schedule (default every 60 min), after changes (quiet-period debounce), or both; retention keeps the newest archive plus hourly / daily / weekly buckets. <b>Backup now</b> writes a verified archive, <b>Test restore</b> extracts it to a throw-away folder and re-hashes every file, and <b>Restore</b> puts databases (and optionally app settings) back under the snapshot lock. <b>Restore from file…</b> accepts an archive copied from another machine; on a fresh machine run <Cmd>backup-cli.cjs restore &lt;archive.zip&gt; --fresh</Cmd> (bundled under <Cmd>resources/mcp/db/</Cmd>).</p>
       </Section>
 
       <Section title="Import & export">
@@ -80,7 +84,7 @@ export default function DocsPanel({ onClose }) {
 
       <Section title="Keyboard, tabs & navbar">
         <p><Cmd>Ctrl+K</Cmd> command palette · <Cmd>Ctrl+/</Cmd> shortcuts · <Cmd>Alt+1…8</Cmd> dashboard / collection / pipeline / files / activity / trash / schema analyzer / web studio · <Cmd>Esc</Cmd> close overlays.</p>
-        <p>Opening collections keeps them as <b>tabs</b> under the navbar (persisted across launches); close one with its × and the neighbour takes over. The navbar's labeled data-tools cluster (right of the breadcrumb) opens the <b>files vault</b>, <b>imports</b> (file & MongoDB), <b>snapshots</b>, <b>activity</b> and <b>trash</b> from anywhere — they live only there. <Cmd>←</Cmd> walks back through your recent locations (it never leaves the studio); the start page is the right-edge button or the status-strip connection chip. The collection switcher supports a filter box, <b>★ pinned</b> collections (kept at the top) and your recent collections.</p>
+        <p>Opening collections keeps them as <b>tabs</b> under the navbar (persisted across launches); close one with its × and the neighbour takes over. The navbar's labeled data-tools cluster (right of the breadcrumb) opens the <b>files vault</b>, <b>imports</b> (file & MongoDB), <b>snapshots</b>, <b>backups</b>, <b>activity</b> and <b>trash</b> from anywhere — they live only there. <Cmd>←</Cmd> walks back through your recent locations (it never leaves the studio); the start page is the right-edge button or the status-strip connection chip. The collection switcher supports a filter box, <b>★ pinned</b> collections (kept at the top) and your recent collections.</p>
       </Section>
     </Modal>
   );

@@ -12,6 +12,9 @@ const repo = path.join(__dirname, '..');
 const electron = require('electron');
 const PORT = 9333;
 const dataDir = path.join(os.tmpdir(), 'pocketdb-ui-' + Date.now());
+const userDataDir = dataDir + '-user'; // keep smoke test settings isolated from real app data
+const backupTargetDir = dataDir + '-backups'; // off-drive backup target for the smoke run
+fs.mkdirSync(backupTargetDir, { recursive: true });
 const uri = 'pocketdb:///' + dataDir.replace(/\\/g, '/');
 
 /* A real repo root whose React app lives in a nested client/ folder. This
@@ -85,12 +88,12 @@ try { execSync('taskkill /F /IM electron.exe', { stdio: 'ignore' }); } catch { /
 
 const child = process.env.POCKETDB_EXE
   ? spawn(process.env.POCKETDB_EXE, [`--remote-debugging-port=${PORT}`], {
-    env: { ...process.env, POCKETDB_DATA_DIR: dataDir },
+    env: { ...process.env, POCKETDB_DATA_DIR: dataDir, POCKETDB_USER_DATA_DIR: userDataDir },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   : spawn(electron, ['.', `--remote-debugging-port=${PORT}`], {
     cwd: repo,
-    env: { ...process.env, POCKETDB_DATA_DIR: dataDir },
+    env: { ...process.env, POCKETDB_DATA_DIR: dataDir, POCKETDB_USER_DATA_DIR: userDataDir },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 let appLog = '';
@@ -390,6 +393,62 @@ async function target() {
   await sleep(250);
   ok('snapshot dialog shows schedule controls');
 
+  /* off-drive backups: status-bar indicator, dialog, Backup now, Test restore, live restore */
+  const backupLabel = () => evalJs(`document.querySelector('button[aria-label="Off-drive backups"]')?.textContent.trim() || ''`);
+  assert.strictEqual(await backupLabel(), 'Backups off', 'status bar starts with Backups off');
+  assert.ok(await clickAria('Off-drive backups'), 'backups status-bar button');
+  text = await waitFor('Automatic backups', 'backup dialog');
+  assert.ok(text.includes('No backup folder chosen') && text.includes('No backups yet'), 'backup dialog empty state');
+  assert.ok(text.includes('Keep hourly') && text.includes('Save settings'), 'retention + save controls');
+  assert.ok(await clickText('Close'), 'backup dialog close button');
+  await waitForEval(`!document.body.innerText.includes('Automatic backups')`, 'backup dialog closed');
+  ok('status-bar indicator shows Backups off and opens the backup dialog');
+
+  const configured = await evalJs(
+    `window.pocketdb.call('backup.configure', { targetDir: ${JSON.stringify(backupTargetDir)} }).then((r) => r.data)`
+  );
+  assert.strictEqual(configured.config.targetDir, backupTargetDir, 'target configured through IPC');
+  assert.strictEqual(configured.status.label, 'No backup yet', 'fresh target label');
+
+  assert.ok(await clickAria('Off-drive backups'), 'backups button with a target');
+  await waitFor(backupTargetDir, 'configured target shown');
+  assert.ok(await clickText('Backup now'), 'backup now button');
+  text = await waitFor('Backup created: PocketDB-backup-', 'backup created notice', 20000);
+  assert.ok(/PocketDB-backup-\d{8}-\d{6}(-\d+)?\.zip/.test(text), 'archive version listed');
+  await waitForEval(
+    `(document.querySelector('button[aria-label="Off-drive backups"]')?.textContent.trim() || '').startsWith('Backed up')`,
+    'status bar updated after backup'
+  );
+  const backupFiles = fs.readdirSync(backupTargetDir).filter((n) => /^PocketDB-backup-\d{8}-\d{6}(-\d+)?\.zip$/.test(n));
+  assert.strictEqual(backupFiles.length, 1, 'one archive written to the target folder');
+  const listedBackups = await evalJs(`window.pocketdb.call('backup.list', {}).then((r) => r.data)`);
+  assert.ok(Array.isArray(listedBackups) && listedBackups.length === 1 && listedBackups[0].trigger === 'manual',
+    'backup.list reports the archive');
+  ok('Backup now writes a verified versioned ZIP and updates the status-bar indicator');
+
+  assert.ok(await clickText('Test restore'), 'test restore button');
+  text = await waitFor('Test restore passed', 'test restore result', 20000);
+  assert.ok(text.includes('file(s) verified & extracted'), 'test restore reports verified files');
+  ok('Test restore verifies the archive without touching live data');
+
+  /* live restore with two-step confirm (Restore -> Sure?), then refresh */
+  const restoreClicked = await evalJs(`(() => {
+    const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Restore');
+    if (!b) return false;
+    b.click();
+    return true;
+  })()`);
+  assert.ok(restoreClicked, 'per-version Restore button');
+  await waitForEval(`[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Sure?')`, 'restore confirm');
+  assert.ok(await clickText('Sure?'), 'restore confirm click');
+  text = await waitFor('Restored 1 database(s) from backup', 'restore notice', 20000);
+  assert.ok(text.includes('Backup restored') && text.includes('data file(s)'), 'restore notice and banner shown');
+  assert.ok(await clickText('Close'), 'backup dialog close after restore');
+  await waitForEval(`!document.body.innerText.includes('Automatic backups')`, 'backup dialog closed after restore');
+  assert.ok(/Backed up/.test(await backupLabel()), 'status bar stays green after restore');
+  await waitFor('laptop', 'collection data still renders after restore', 10000);
+  ok('Restore archive brings the database back and refreshes the workspace');
+
   /* saved view: read-only surface */
   await evalJs(`document.querySelector('button[title="Switch collection"]')?.click()`);
   await sleep(300);
@@ -688,6 +747,8 @@ async function target() {
   try { execSync('taskkill /F /IM electron.exe', { stdio: 'ignore' }); } catch { /* gone */ }
   try { execSync('taskkill /F /IM PocketDB.exe', { stdio: 'ignore' }); } catch { /* gone */ }
   fs.rmSync(dataDir, { recursive: true, force: true });
+  fs.rmSync(userDataDir, { recursive: true, force: true });
+  fs.rmSync(backupTargetDir, { recursive: true, force: true });
   fs.rmSync(importDir, { recursive: true, force: true });
   process.exit(0);
 })().catch(async (err) => {
@@ -698,5 +759,7 @@ async function target() {
   try { execSync('taskkill /F /IM electron.exe', { stdio: 'ignore' }); } catch { /* ignore */ }
   try { execSync('taskkill /F /IM PocketDB.exe', { stdio: 'ignore' }); } catch { /* ignore */ }
   fs.rmSync(importDir, { recursive: true, force: true });
+  fs.rmSync(userDataDir, { recursive: true, force: true });
+  fs.rmSync(backupTargetDir, { recursive: true, force: true });
   process.exit(1);
 });
